@@ -93,10 +93,17 @@ On an Apple M5 Ultra (36 cores) that was also busy with other work:
 | 100,000 photos of about 640 × 480 | Time | Peak memory |
 |---|---|---|
 | `flash` | about 10 s | 1.5 GB |
-| `fast` | about 40 s | 3.3 GB |
+| `fast` | about 40 s with version 0.2.0 | 3.3 GB |
 | `auto` | about 2.5 min with version 0.2.0 | 12 GB |
 
-The close look has since become faster: finding features now happens in our own C code instead of OpenCV's. On 5,000 photos `auto` went from 5.7 to 3.8 s and `accurate` from 5.7 to 3.4 s, with the same groups. We have not repeated the 100,000-photo run.
+`fast`, `auto` and `accurate` have become faster since, and find the same groups. Time for 5,000 photos:
+
+| | `auto` | `accurate` | What changed |
+|---|---|---|---|
+| 0.2.0 → 0.3.0 | 5.7 → 3.8 s | 5.7 → 3.4 s | Features are found in our own C code instead of OpenCV's |
+| 0.3.0 → 0.4.0 | 5.0 → 3.1 s | 4.6 → 3.2 s | Photos are opened several at a time, with less waiting between threads |
+
+The computer was busier for the second row, so compare within a row, not between them. We have not repeated the 100,000-photo run.
 
 Everything is kept in memory, and nothing is saved between runs yet.
 

@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from . import _native
-from ._overlay import thumb
+from ._overlay import THUMB, thumb
 
 SIDE = 320  # every picture is compared at this size (longest edge)
 FEATURES = 500
@@ -35,19 +35,27 @@ class Print:
     flat: bytes | None = None  # set for blank pictures: a digest, so only exact twins match
 
 
-def _jpeg_side(b: bytes) -> int:
-    """Longest edge from a JPEG header, without decoding it. 0 if unknown."""
-    i, n = 2, len(b)
-    while i + 9 < n:
-        if b[i] != 0xFF:
-            return 0
-        if b[i + 1] == 0xFF:  # padding
-            i += 1
-            continue
-        if 0xC0 <= b[i + 1] <= 0xCF and b[i + 1] not in (0xC4, 0xC8, 0xCC):
-            return max(b[i + 5] << 8 | b[i + 6], b[i + 7] << 8 | b[i + 8])
-        i += 2 + (b[i + 2] << 8 | b[i + 3])
-    return 0
+def _decode(b, longest: int, side: int) -> np.ndarray:
+    """An encoded picture as grey. `longest`: its longest edge if it is a JPEG, which can be opened at a fraction of its size."""
+    f = next((k for k in (8, 4, 2) if longest // k >= side), 1)
+    flag = {1: cv2.IMREAD_GRAYSCALE, 2: cv2.IMREAD_REDUCED_GRAYSCALE_2, 4: cv2.IMREAD_REDUCED_GRAYSCALE_4, 8: cv2.IMREAD_REDUCED_GRAYSCALE_8}[f]
+    try:
+        g = cv2.imdecode(b, flag) if len(b) else None
+    except cv2.error:
+        g = None
+    if g is None:
+        raise Unreadable("not a picture that can be opened")
+    return g
+
+
+def _fit(g: np.ndarray, side: int) -> np.ndarray:
+    """Longest edge = side."""
+    k = side / max(g.shape)
+    if k == 1:
+        return g
+    w, h = max(1, round(g.shape[1] * k)), max(1, round(g.shape[0] * k))
+    small = _native.shrink(g, w, h) if k < 1 else None
+    return small if small is not None else cv2.resize(g, (w, h), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
 
 
 def load(image, side: int = SIDE) -> np.ndarray:
@@ -59,15 +67,7 @@ def load(image, side: int = SIDE) -> np.ndarray:
             raise Unreadable(f"cannot read {image}: {e}") from e
     if isinstance(image, (bytes, bytearray, memoryview)):
         b = bytes(image)
-        s = _jpeg_side(b) if b[:2] == b"\xff\xd8" else 0
-        f = next((k for k in (8, 4, 2) if s // k >= side), 1)  # JPEGs can be opened at a fraction of their size
-        flag = {1: cv2.IMREAD_GRAYSCALE, 2: cv2.IMREAD_REDUCED_GRAYSCALE_2, 4: cv2.IMREAD_REDUCED_GRAYSCALE_4, 8: cv2.IMREAD_REDUCED_GRAYSCALE_8}[f]
-        try:
-            g = cv2.imdecode(np.frombuffer(b, np.uint8), flag) if b else None
-        except cv2.error:
-            g = None
-        if g is None:
-            raise Unreadable("not a picture that can be opened")
+        g = _decode(np.frombuffer(b, np.uint8), _native.jpeg_side(b), side)
     else:
         if hasattr(image, "convert"):  # PIL
             image = image.convert("RGB")
@@ -80,20 +80,15 @@ def load(image, side: int = SIDE) -> np.ndarray:
         if g.ndim == 3:
             g = g[:, :, 0] if g.shape[2] == 1 else cv2.cvtColor(np.ascontiguousarray(g[:, :, :3]), cv2.COLOR_RGB2GRAY)
         g = np.ascontiguousarray(g)
-    k = side / max(g.shape)
-    if k == 1:
-        return g
-    size = max(1, round(g.shape[1] * k)), max(1, round(g.shape[0] * k))
-    return cv2.resize(g, size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+    return _fit(g, side)
 
 
-def whole(g: np.ndarray) -> np.ndarray:
+def _net(x: np.ndarray) -> np.ndarray:
     net = getattr(_tls, "net", None)
     if net is None:
         net = _tls.net = cv2.dnn.readNetFromONNX(_MODEL)
-    x = cv2.resize(g, (128, 128), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
-    net.setInput(x[None, None])
-    return net.forward()[0].astype(np.float32)
+    net.setInput(x)
+    return net.forward().astype(np.float32)
 
 
 def flash(image) -> Print:
@@ -127,17 +122,43 @@ def features(g: np.ndarray, n: int = FEATURES) -> tuple[np.ndarray, np.ndarray]:
 
 
 def blank(g: np.ndarray) -> bytes | None:
-    return hashlib.blake2b(g.tobytes(), digest_size=16).digest() if cv2.meanStdDev(g)[1][0, 0] < FLAT else None
+    return _digest(g) if cv2.meanStdDev(g)[1][0, 0] < FLAT else None
 
 
-def quick(g: np.ndarray) -> Print:
-    """Everything except the features."""
-    return Print(whole(g), thumb(g), g.shape, flat=blank(g))
+def _digest(g: np.ndarray) -> bytes:
+    return hashlib.blake2b(g.tobytes(), digest_size=16).digest()
+
+
+def quick(greys: list[np.ndarray]) -> list[Print]:
+    """Everything except the features. The network takes several pictures at once."""
+    if not greys:
+        return []
+    thumbs, x, out = np.empty((len(greys), THUMB, THUMB), np.uint8), np.empty((len(greys), 1, 128, 128), np.float32), []
+    for g, t, y in zip(greys, thumbs, x):
+        ok, contrast = _native.look(g, t, y[0])
+        if not ok:
+            t[:], y[0] = thumb(g), cv2.resize(g, (128, 128), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+        out.append(Print(None, t, g.shape, flat=_digest(g) if contrast < FLAT else None))
+    for p, z in zip(out, _net(x)):
+        p.whole = z
+    return out
+
+
+def open_all(images: list) -> list[tuple[Print, np.ndarray] | str]:
+    """Several pictures at once: each with its grey version, or the reason why it cannot be opened."""
+    out, paths = [], all(isinstance(i, (str, os.PathLike)) for i in images)
+    for image, (b, longest) in zip(images, _native.read_files(images) if paths else [(None, 0)] * len(images)):
+        try:
+            out.append(load(image) if b is None else _fit(_decode(b, longest, SIDE), SIDE))
+        except Unreadable as e:
+            out.append(str(e))
+    good = iter(quick([g for g in out if not isinstance(g, str)]))
+    return [g if isinstance(g, str) else (next(good), g) for g in out]
 
 
 def fingerprint(image, detail: bool = True) -> Print:
     g = load(image)
-    p = quick(g)
+    p = quick([g])[0]
     if detail:
         p.bits, p.spots = features(g)
     return p

@@ -313,3 +313,40 @@ def test_features_of_awkward_pictures():
             bits, spots = _native.features(grey, 500)
             assert len(bits) == len(spots) <= 500 and np.isfinite(spots).all()
             assert (spots[:, 0] < shape[1]).all() and (spots[:, 1] < shape[0]).all()
+
+
+def test_shrinking_matches_opencv():
+    r = np.random.default_rng(0)
+    for i in range(400):
+        w, h, k = int(r.integers(1, 90)), int(r.integers(1, 90)), int(r.integers(1, 5))
+        size = (w * k, h * k) if i % 3 == 0 else (int(r.integers(w, 400)), int(r.integers(h, 400)))
+        g = r.integers(0, 256, size[::-1], np.uint8)
+        want = cv2.resize(g, (w, h), interpolation=cv2.INTER_AREA).astype(int)
+        assert np.abs(_native.shrink(g, w, h) - want).max() <= 1  # exact halves may round the other way
+    assert _native.shrink(g, g.shape[1] + 1, 1) is None and _native.shrink(g, 1, g.shape[0] + 1) is None
+
+
+def test_many_pictures_at_once_are_read_like_single_ones(tmp_path, monkeypatch):
+    files = []
+    for i, name in enumerate(("a.jpg", "é漢.jpg", "b.png", "wide.jpg", "tiny.png", "plain.png", "large.jpg")):
+        im = {"wide.jpg": scene(i, 640, 60), "tiny.png": scene(i, 20, 14), "plain.png": np.full((300, 400, 3), 9, np.uint8), "large.jpg": scene(i, 1500, 1100)}.get(name, scene(i))
+        files.append(tmp_path / name)
+        files[-1].write_bytes(cv2.imencode(files[-1].suffix, im)[1].tobytes())
+    broken = [tmp_path / "missing.jpg", tmp_path / "empty.jpg", tmp_path / "text.jpg", tmp_path / "folder.jpg"]
+    broken[1].write_bytes(b"")
+    broken[2].write_text("hello")
+    broken[3].mkdir()
+    mixed = [broken[0], *files[:3], *broken[1:3], *files[3:], broken[3]]
+    for room in (_native.FILES, 60_000, 10):  # all files fit, a few at a time, none
+        monkeypatch.setattr(_native, "FILES", room)
+        monkeypatch.setattr(_native, "_desk", _native._Desk())
+        together = dict(zip(mixed, _print.open_all(mixed)))
+        assert all(isinstance(together[f], str) for f in broken)
+        assert "cannot read" in together[broken[0]] and "cannot read" in together[broken[3]]
+        for f in files:
+            (p, g), one = together[f], _print.fingerprint(f)
+            assert np.array_equal(g, _print.load(f)) and p.shape == one.shape and p.flat == one.flat
+            assert np.array_equal(p.thumb, one.thumb) and np.allclose(p.whole, one.whole, atol=1e-5)
+        assert together[files[5]][0].flat
+    arrays = _print.open_all([scene(1), np.zeros((4, 4, 7)), files[0]])
+    assert isinstance(arrays[1], str) and np.array_equal(arrays[2][1], _print.load(files[0]))

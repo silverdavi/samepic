@@ -12,7 +12,7 @@ import numpy as np
 
 from . import _native
 from ._overlay import evidence, overlay
-from ._print import Print, Unreadable, features, fingerprint, flash, flash_files, load, quick
+from ._print import Print, Unreadable, features, fingerprint, flash, flash_files, load, open_all, quick
 
 Mode = Literal["auto", "accurate", "fast", "flash"]
 MODES = ("auto", "accurate", "fast", "flash")
@@ -132,7 +132,7 @@ def compare(a, b, mode: Mode = "auto") -> float:
     if mode != "auto":
         return round(_pair(fingerprint(a, mode != "fast"), fingerprint(b, mode != "fast"), mode), 1)
     ga, gb = load(a), load(b)
-    pa, pb = quick(ga), quick(gb)
+    pa, pb = quick([ga, gb])
     s = _pair(pa, pb, mode)
     if s < 50 and not (pa.flat or pb.flat):
         (pa.bits, pa.spots), (pb.bits, pb.spots) = features(ga), features(gb)
@@ -166,21 +166,24 @@ class Library:
         budget = GREY_BUDGET // (320 * 320)
         detail = self.mode == "accurate"
 
-        def read(k):
-            try:
-                g = load(items[k])
-                p = quick(g)
-                if detail:
+        def read(first):
+            out = []
+            for k, got in enumerate(open_all(items[first : first + step]), first):
+                p, g = (got, None) if isinstance(got, str) else got
+                if detail and g is not None:
                     p.bits, p.spots = features(g)
-                return p, g if self.mode == "auto" and k < budget else None
-            except Unreadable as e:
-                return str(e), None
+                out.append((p, g if self.mode == "auto" and k < budget else None))
+            return out
 
         self._prints: list[Print] = []
-        if self.mode == "flash":
-            found = [(p, None) for part in self._map(self._glance, [items[k : k + 32] for k in range(0, len(items), 32)]) for p in part]
+        # pictures handled in one go: many is faster, but a short list should still reach every thread
+        flashy = self.mode == "flash"
+        step = max(1, min(32 if flashy else 16, len(items) // (4 * self.threads)))
+        starts = range(0, len(items), step)
+        if flashy:
+            found = [(p, None) for part in self._map(self._glance, [items[k : k + step] for k in starts]) for p in part]
         else:
-            found = self._map(read, range(len(items)))
+            found = [x for part in self._map(read, starts) for x in part]
         for item, (p, g) in zip(items, found):
             if isinstance(p, str):
                 self.skipped[item if isinstance(item, (str, os.PathLike)) else f"picture {len(self.pictures) + len(self.skipped)}"] = p

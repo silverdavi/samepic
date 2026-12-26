@@ -28,12 +28,17 @@ for _name, _res, _args in (
     ("flash_grey", _I, [ndpointer(np.uint8, flags="C"), _I, _I, _I, _F32, _V, _F32, ndpointer(np.int8, flags="C")]),
     ("flash_files", None, [_V, _I, _F32, _F32, ndpointer(np.int8, flags="C"), ndpointer(np.uint8, flags="C")]),
     ("jpeg8", _I, [_V, ctypes.c_int64, _V, _I, _V, _V]),
+    ("jpeg_side", _I, [_V, ctypes.c_int64]),
+    ("read_files", _I, [_V, _I, _V, ctypes.c_int64, _V, _V]),
+    ("shrink", _I, [_V, _I, _I, _I, _I, _V]),
+    ("look", _I, [_V, _I, _I, _I, _V, _I, _V, _V]),
     ("orb_room", ctypes.c_int64, [_I, _I, _I]),
     ("orb", _I, [ndpointer(np.uint8, flags="C"), _I, _I, _I, _I, _V, _U64, _F32]),
 ):
     getattr(_L, _name).restype, getattr(_L, _name).argtypes = _res, _args
 
 MAX_BITS, RATIO, TOLERANCE, GUESSES = 72, 0.9, 3.5, 60
+FILES = 8 << 20  # bytes of files each thread reads in one go; bigger ones are opened the normal way
 TABLES, VOTE_BITS, CROWDED, SHORTLIST, MIN_VOTES = 12, 60, 50, 8, 3
 
 
@@ -60,7 +65,7 @@ class _Desk(threading.local):
     def __init__(self):
         self.out, self.info = np.empty(1 << 18, np.uint8), np.empty(3, np.int32)
         self.room, self.net = np.empty(_L.jpeg8_room() // 8 + 1, np.uint64), np.empty(_L.net_room() // 8 + 1, np.uint64)
-        self.orb = np.empty(0, np.uint64)
+        self.orb, self.files = np.empty(0, np.uint64), np.empty(0, np.uint8)
 
 
 _desk = _Desk()
@@ -97,12 +102,52 @@ def flash_grey(g: np.ndarray, turn: int, weights: np.ndarray) -> tuple[np.ndarra
     return out, fine, _L.flash_grey(np.ascontiguousarray(g), g.shape[1], g.shape[0], turn, weights, _desk.net.ctypes.data, out, fine) == 2
 
 
+def _names(paths: list):
+    if os.name == "nt":
+        return (ctypes.c_wchar_p * len(paths))(*map(os.fspath, paths))
+    return (ctypes.c_char_p * len(paths))(*map(os.fsencode, paths))
+
+
 def flash_files(paths: list, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The same for many JPEG files in one go, from disk to numbers. A 0 means: open that one the normal way."""
     out, fine, done = np.empty((len(paths), 64), np.float32), np.empty((len(paths), 1024), np.int8), np.empty(len(paths), np.uint8)
-    names = (ctypes.c_wchar_p * len(paths))(*map(os.fspath, paths)) if os.name == "nt" else (ctypes.c_char_p * len(paths))(*map(os.fsencode, paths))
-    _L.flash_files(names, len(paths), weights, out, fine, done)
+    _L.flash_files(_names(paths), len(paths), weights, out, fine, done)
     return out, fine, done
+
+
+def jpeg_side(b: bytes) -> int:
+    """Longest edge from a JPEG header, without decoding it. 0 if unknown."""
+    return _L.jpeg_side(b, len(b))
+
+
+def read_files(paths: list):
+    """For each file its bytes, only valid until the next one is asked for, and the longest edge if it is a JPEG.
+
+    None instead of the bytes: open that one the normal way.
+    """
+    d = _desk
+    if not len(d.files):
+        d.files = np.empty(FILES, np.uint8)
+    while paths:
+        size, side = np.empty(len(paths), np.int64), np.empty(len(paths), np.int32)
+        k, at = _L.read_files(_names(paths), len(paths), d.files.ctypes.data, FILES, size.ctypes.data, side.ctypes.data), 0
+        for n, s in zip(size[:k].tolist(), side[:k].tolist()):
+            yield (d.files[at : at + n], s) if n > 0 else (None, 0)
+            at += max(n, 0)
+        paths = paths[k:]
+
+
+def shrink(g: np.ndarray, w: int, h: int) -> np.ndarray | None:
+    """Smaller, by averaging. None if it would not be smaller both ways."""
+    out = np.empty((h, w), np.uint8)
+    return out if _L.shrink(g.ctypes.data, g.shape[1], g.shape[0], w, h, out.ctypes.data) else None
+
+
+def look(g: np.ndarray, thumb: np.ndarray, x: np.ndarray) -> tuple[bool, float]:
+    """Fills the thumb and the network's input, unless the picture is too narrow (False), and measures the contrast."""
+    c = ctypes.c_double()
+    ok = _L.look(g.ctypes.data, g.shape[1], g.shape[0], len(thumb), thumb.ctypes.data, len(x), x.ctypes.data, ctypes.byref(c))
+    return bool(ok), c.value
 
 
 class Index:

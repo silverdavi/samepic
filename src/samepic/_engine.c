@@ -230,6 +230,43 @@ API void flash_files(const Path *const *path, int n, const float *weights, float
   free(f); free(g); free(h); free(z); }
 
 // ---------------------------------------------------------------------------------------------------------
+// Opening pictures for the other modes: everything around OpenCV's decoder and network, so that Python's lock is rarely needed.
+API int jpeg_side(const uint8_t *b, int64_t n) {   // longest edge from a JPEG header, without decoding it; 0 if unknown
+  if (n < 2 || b[0] != 0xFF || b[1] != 0xD8) return 0;
+  for (int64_t i = 2; i+9 < n;) { if (b[i] != 0xFF) return 0; int m = b[i+1]; if (m == 0xFF) { i++; continue; }
+    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) { int h = b[i+5] << 8 | b[i+6], w = b[i+7] << 8 | b[i+8]; return h > w ? h : w; }
+    i += 2+(b[i+2] << 8 | b[i+3]); } return 0; }
+// Several whole files, one after the other in buf. Returns how many were dealt with before it was full. len -1: open that one the normal way.
+API int read_files(const Path *const *path, int n, uint8_t *buf, int64_t cap, int64_t *len, int32_t *side) {
+  int64_t at = 0; for (int i = 0; i < n; i++) { len[i] = -1; side[i] = 0; FILE *in = open_(path[i]); if (!in) continue; setvbuf(in, NULL, _IONBF, 0);
+    int64_t size = fseek(in, 0, SEEK_END) ? -1 : (int64_t)ftell(in); if (size > cap-at && size <= cap) { fclose(in); return i; }
+    if (size > 0 && size <= cap && !fseek(in, 0, SEEK_SET) && (int64_t)fread(buf+at, 1, (size_t)size, in) == size) { len[i] = size; side[i] = jpeg_side(buf+at, size); at += size; }
+    fclose(in); } return n; }
+typedef struct { int from, n; float first, mid, last; } Span;   // the source pixels under one new pixel, and their weights
+static void spans(int s, int d, double k, Span *o) { for (int i = 0; i < d; i++) { double l = i*k, r = l+k, c = k < s-l ? k : s-l; int a = (int)ceil(l), b = (int)floor(r); if (b > s-1) b = s-1; if (a > b) a = b;
+    int pre = a-l > 1e-3, post = r-b > 1e-3; double e = r-b < 1 ? r-b : 1; if (e > c) e = c; o[i].from = a-pre; o[i].n = b-a+pre+post; o[i].mid = (float)(1/c); o[i].first = pre ? (float)((a-l)/c) : o[i].mid; o[i].last = post ? (float)(e/c) : o[i].mid; if (post && b == a && !pre) o[i].first = o[i].last; } }
+static inline uint8_t near8(float v) { int i = (int)lrintf(v); return (uint8_t)(i < 0 ? 0 : i > 255 ? 255 : i); }
+API int shrink(const uint8_t *RS g, int w, int h, int W, int H, uint8_t *RS out) {   // shrink by averaging, like OpenCV's INTER_AREA; 0 if it does not shrink both ways
+  if (W < 1 || H < 1 || W > w || H > h) return 0; if (W == w && H == h) { memcpy(out, g, (size_t)w*h); return 1; }
+  double kx = 1/((double)W/w), ky = 1/((double)H/h); int ix = (int)lrint(kx), iy = (int)lrint(ky);
+  if (fabs(kx-ix) < 2.3e-16 && fabs(ky-iy) < 2.3e-16) { float k = 1.f/(ix*iy);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { int t = 0; for (int j = 0; j < iy; j++) { const uint8_t *p = g+(size_t)(y*iy+j)*w+(size_t)x*ix; for (int i = 0; i < ix; i++) t += p[i]; }
+      *out++ = ix == 2 && iy == 2 ? (uint8_t)((t+2) >> 2) : near8(t*k); }
+    return 1; }
+  Span *X = malloc(sizeof(Span)*((size_t)W+H)), *Y = X+W; float *row = malloc(sizeof(float)*2*(size_t)W), *sum = row+W; if (!X || !row) { free(X); free(row); return 0; } spans(w, W, kx, X); spans(h, H, ky, Y);
+  for (int y = 0; y < H; y++, out += W) { const Span *v = Y+y;
+    for (int j = 0; j < v->n; j++) { const uint8_t *p = g+(size_t)(v->from+j)*w; float b = !j ? v->first : j < v->n-1 ? v->mid : v->last;
+      for (int x = 0; x < W; x++) { const Span *u = X+x; const uint8_t *q = p+u->from; float a = q[0]*u->first; int m = u->n-1; if (m > 0) { for (int i = 1; i < m; i++) a += q[i]*u->mid; a += q[m]*u->last; } row[x] = a; }
+      if (j) for (int x = 0; x < W; x++) sum[x] += b*row[x]; else for (int x = 0; x < W; x++) sum[x] = b*row[x]; }
+    for (int x = 0; x < W; x++) out[x] = near8(sum[x]); }
+  free(X); free(row); return 1; }
+API int look(const uint8_t *g, int w, int h, int t, uint8_t *thumb, int s, float *x, double *contrast) {   // t x t thumb, s x s for the network, contrast; 0 if too narrow
+  uint64_t a = 0, b = 0; for (int y = 0; y < h; y++) { uint32_t c = 0, d = 0; const uint8_t *p = g+(size_t)y*w; for (int i = 0; i < w; i++) { c += p[i]; d += (uint32_t)p[i]*p[i]; } a += c; b += d; }
+  double k = 1/((double)w*h), m = a*k, v = b*k-m*m; *contrast = sqrt(v > 0 ? v : 0);
+  if (w < s || h < s || w < t || h < t) return 0; uint8_t *u = malloc((size_t)s*s); int ok = u && shrink(g, w, h, t, t, thumb) && shrink(g, w, h, s, s, u);
+  if (ok) for (int i = 0; i < s*s; i++) x[i] = u[i]/255.f; free(u); return ok; }
+
+// ---------------------------------------------------------------------------------------------------------
 // Features: ORB, giving the same points and descriptions as OpenCV's, in one call that never holds Python's lock.
 // 16 numbers at a time. Spelled out because not every compiler works this out by itself.
 #if defined(__ARM_NEON)
