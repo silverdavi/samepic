@@ -14,43 +14,11 @@ It needs only NumPy and OpenCV. There is no graphics card to set up, nothing ext
 
 ## Install
 
-Python 3.10 or newer. Not on PyPI yet, so pick the line for your system:
-
-**Mac, Apple chip**
-
 ```bash
-pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-macosx_11_0_arm64.whl
+pip install samepic
 ```
 
-**Mac, Intel**
-
-```bash
-pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-macosx_10_9_x86_64.whl
-```
-
-**Linux, Intel or AMD**
-
-```bash
-pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
-```
-
-**Linux, ARM**
-
-```bash
-pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl
-```
-
-**Windows**
-
-```bash
-pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-win_amd64.whl
-```
-
-On anything else, this builds it for you and needs a C compiler:
-
-```bash
-pip install git+https://github.com/silverdavi/samepic
-```
+Python 3.10 or newer, on Mac, Windows or Linux. There are no ready-made packages for Alpine Linux.
 
 ## Use
 
@@ -134,6 +102,6 @@ All tests pass, and the same photos give the same copies and groups, on:
 | Amazon Linux 2023, ARM | 3.10, 3.14 |
 | Windows Server 2025, Intel | 3.10, 3.14 |
 
-The automatic tests also run on Intel Macs and on every change. Alpine Linux is not supported by the ready-made packages.
+The automatic tests also run on Intel Macs and on every change.
 
 The network was trained on photos from the COCO data set. MIT licence.
