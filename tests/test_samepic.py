@@ -232,3 +232,59 @@ def test_any_file_name_can_be_printed_into_a_pipe(tmp_path):
     env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
     r = subprocess.run([sys.executable, "-m", "samepic", "dedupe", str(tmp_path)], capture_output=True, env=env)
     assert r.returncode == 0 and "\u5199\u771f.jpg" in r.stdout.decode("utf-8")
+
+
+def test_quick_jpeg_reader_matches_opencv():
+    im = scene(3, 517, 333)
+    for quality in (5, 60, 100):
+        for progressive in (0, 1):
+            for restart in (0, 3):
+                for sampling in (0x111111, 0x211111, 0x221111):
+                    opts = [cv2.IMWRITE_JPEG_QUALITY, quality, cv2.IMWRITE_JPEG_PROGRESSIVE, progressive, cv2.IMWRITE_JPEG_RST_INTERVAL, restart, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, sampling]
+                    b = cv2.imencode(".jpg", im, opts)[1].tobytes()
+                    want = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8).astype(int)
+                    got, _ = samepic._native.jpeg8(b)
+                    assert got.shape == want.shape
+                    if not progressive:  # progressive files store the averages in two passes; we read the first
+                        assert np.abs(got - want).max() <= 1
+
+
+def test_quick_jpeg_reader_survives_damage():
+    good = jpeg(scene(3))
+    r = np.random.default_rng(0)
+    for n in range(0, len(good), 997):
+        samepic._native.jpeg8(good[:n])
+    for i in range(3000):
+        b = bytearray(good)
+        for at in r.integers(2, len(b) if i % 2 else 700, int(r.integers(1, 6))):
+            b[at] = int(r.integers(0, 256))
+        samepic._native.jpeg8(bytes(b))
+
+
+def test_flash_turns_sideways_photos_upright():
+    from PIL import Image
+
+    for turn in range(1, 9):
+        im, buf = Image.fromarray(scene(4)), io.BytesIO()
+        exif = im.getexif()
+        exif[274] = turn
+        im.save(buf, "JPEG", exif=exif, quality=95)
+        upright = _print.load(buf.getvalue())
+        assert samepic.compare(buf.getvalue(), cv2.cvtColor(upright, cv2.COLOR_GRAY2RGB), mode="flash") > 90, turn
+
+
+def test_flash_reads_a_folder_like_single_files(tmp_path):
+    files = []
+    for i in range(3):
+        for name in (f"{i}.jpg", f"é漢{i}.jpg", f"{i}.png"):
+            files.append(tmp_path / name)
+            files[-1].write_bytes(cv2.imencode(files[-1].suffix, scene(i))[1].tobytes())
+    (tmp_path / "broken.jpg").write_bytes(b"\xff\xd8 not really")
+    together = _print.flash_files([*files, tmp_path / "broken.jpg", tmp_path / "missing.jpg"])
+    assert all(isinstance(p, str) for p in together[-2:])
+    for p, f in zip(together, files):
+        one = _print.flash(f)
+        assert np.array_equal(p.whole, one.whole) and np.array_equal(p.thumb, one.thumb)
+    library = samepic.Library(tmp_path, mode="flash")
+    assert len(library.skipped) == 1
+    assert sorted(map(len, library.groups())) == [3, 3, 3]

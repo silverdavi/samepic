@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "samepic"
-version = "0.1.2"
+version = "0.2.0"
 description = "Find copies of a picture, even after crops, screenshots, filters and re-saves"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,7 +27,7 @@ samepic = "samepic.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-samepic = ["tiny.onnx", "py.typed"]
+samepic = ["tiny.onnx", "flash.npy", "py.typed"]
 
 [tool.cibuildwheel]
 build = "cp310-*"  # one package per system works on every Python from 3.10 up

@@ -12,14 +12,15 @@ import numpy as np
 
 from . import _native
 from ._overlay import evidence, overlay
-from ._print import Print, Unreadable, features, fingerprint, load, quick
+from ._print import Print, Unreadable, features, fingerprint, flash, flash_files, load, quick
 
-Mode = Literal["auto", "accurate", "fast"]
-MODES = ("auto", "accurate", "fast")
+Mode = Literal["auto", "accurate", "fast", "flash"]
+MODES = ("auto", "accurate", "fast", "flash")
 EXTENSIONS = {".jpg", ".jpeg", ".jpe", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".avif"}
 
 # Cutoffs. See "How sure is it?" in the README for how they were chosen.
 ALIKE = 0.90  # likeness from the tiny network; enough by itself only in `fast`
+FLASH_NEAR, FLASH_SAME, FLASH_HINT = 0.70, 0.75, 0.10  # `flash`: likeness worth a second look, details that settle it, details that ALIKE needs too
 SAME_TILES = 0.5  # `auto` and `accurate` also want this share of the picture to match, tile by tile
 EVIDENCE = 6.5  # matching features, discounted where the pixels underneath disagree
 NEAREST = 4  # extra candidates suggested by the network
@@ -98,11 +99,25 @@ def _moved(a: Print, b: Print, n: int, m) -> float:
     return _from_evidence(evidence(n, *overlay(a.thumb, b.thumb, a.shape, b.shape, m))) if n >= 5 else 0.0
 
 
+def _flash(sim, fine):
+    """Score from likeness and from how well the 32 x 32 details line up."""
+    s = _scale(sim, ALIKE, 1.0)
+    s = np.where(np.asarray(fine) >= FLASH_HINT, s, np.minimum(s, 49))
+    return np.where((np.asarray(sim) >= FLASH_NEAR) & (np.asarray(fine) >= FLASH_SAME), np.maximum(s, _scale(fine, FLASH_SAME, 1.0)), s)
+
+
+def _lines_up(one: np.ndarray, many: np.ndarray) -> np.ndarray:
+    a, b = one.astype(np.float32), many.astype(np.float32)
+    return b @ a / np.sqrt((a @ a + 1) * (np.einsum("ij,ij->i", b, b) + 1))
+
+
 def _pair(a: Print, b: Print, mode: str) -> float:
     if a.flat or b.flat:
         return 100.0 if a.flat == b.flat else 0.0
     if mode == "fast":
         return float(_from_likeness(a.whole @ b.whole))
+    if mode == "flash":
+        return float(_flash(a.whole @ b.whole, _lines_up(a.thumb, b.thumb[None])[0]))
     s = _settled(a, b)
     if a.bits is None or (mode == "auto" and s):
         return s
@@ -112,6 +127,8 @@ def _pair(a: Print, b: Print, mode: str) -> float:
 def compare(a, b, mode: Mode = "auto") -> float:
     """How surely two pictures are copies of the same original, 0 to 100. 50 or more counts as a copy."""
     _mode(mode)
+    if mode == "flash":
+        return round(_pair(flash(a), flash(b), mode), 1)
     if mode != "auto":
         return round(_pair(fingerprint(a, mode != "fast"), fingerprint(b, mode != "fast"), mode), 1)
     ga, gb = load(a), load(b)
@@ -160,7 +177,11 @@ class Library:
                 return str(e), None
 
         self._prints: list[Print] = []
-        for item, (p, g) in zip(items, self._map(read, range(len(items)))):
+        if self.mode == "flash":
+            found = [(p, None) for part in self._map(self._glance, [items[k : k + 32] for k in range(0, len(items), 32)]) for p in part]
+        else:
+            found = self._map(read, range(len(items)))
+        for item, (p, g) in zip(items, found):
             if isinstance(p, str):
                 self.skipped[item if isinstance(item, (str, os.PathLike)) else f"picture {len(self.pictures) + len(self.skipped)}"] = p
                 continue
@@ -170,6 +191,7 @@ class Library:
             self._prints.append(p)
         self._whole = np.stack([p.whole for p in self._prints]) if self._prints else np.zeros((0, 64), np.float32)
         self._flat = np.array([p.flat is not None for p in self._prints], bool)
+        self._fine = np.stack([p.thumb for p in self._prints]) if self.mode == "flash" and self._prints else None
         self._ix: tuple[np.ndarray, _native.Index] | None = None
 
     def __len__(self):
@@ -180,6 +202,18 @@ class Library:
             return [f(x) for x in xs]
         with ThreadPoolExecutor(self.threads) as pool:
             return list(pool.map(f, xs))
+
+    @staticmethod
+    def _glance(items):
+        if all(isinstance(x, (str, os.PathLike)) for x in items):
+            return flash_files(items)
+        out = []
+        for x in items:
+            try:
+                out.append(flash(x))
+            except Unreadable as e:
+                out.append(str(e))
+        return out
 
     def _detail(self, k: int):
         p = self._prints[k]
@@ -203,7 +237,7 @@ class Library:
         if not len(self):
             return []
         fast = self.mode == "fast"
-        q = fingerprint(picture, not fast)
+        q = flash(picture) if self.mode == "flash" else fingerprint(picture, not fast)
         if q.flat:
             score = np.array([100.0 if p.flat == q.flat else 0.0 for p in self._prints])
         else:
@@ -211,6 +245,10 @@ class Library:
             sim[self._flat] = 0
             if fast:
                 score = _from_likeness(sim)
+            elif self.mode == "flash":
+                near = np.flatnonzero(sim >= FLASH_NEAR)
+                score = _flash(sim, np.zeros(len(sim)))
+                score[near] = _flash(sim[near], _lines_up(q.thumb, self._fine[near]))
             else:
                 score = np.zeros(len(self))
                 for i in np.flatnonzero(sim >= ALIKE):
@@ -234,7 +272,12 @@ class Library:
             with np.errstate(all="ignore"):  # some NumPy versions on Apple chips warn here for no reason
                 rows = z[a : a + 64] @ z.T
             found = [_native.scan(row, a + r, cut, k) for r, row in enumerate(rows)]
-            pairs = [(a + r, int(j)) for r, (_, hits) in enumerate(found) for j in hits if j > a + r]
+            pairs = []
+            for r, (_, hits) in enumerate(found):
+                hits = hits[hits > a + r]
+                if self._fine is not None and len(hits):
+                    hits = hits[_flash(rows[r, hits], _lines_up(self._fine[keep[a + r]], self._fine[keep[hits]])) >= 50]
+                pairs += [(a + r, int(j)) for j in hits]
             return pairs, np.array([near for near, _ in found], np.int32).reshape(len(rows), k)
 
         out = self._map(block, range(0, len(keep), 64))
@@ -260,8 +303,8 @@ class Library:
             join(twins.setdefault(self._prints[i].flat, int(i)), int(i))
         rest = np.flatnonzero(~self._flat)
         if len(rest) > 1:
-            fast = self.mode == "fast"
-            pairs, near = self._alike(rest, ALIKE, 0 if fast else NEAREST)
+            fast = self.mode in ("fast", "flash")
+            pairs, near = self._alike(rest, FLASH_NEAR if self.mode == "flash" else ALIKE, 0 if fast else NEAREST)
             for a, b in pairs:
                 if fast or _settled(self._prints[rest[a]], self._prints[rest[b]]):
                     join(int(rest[a]), int(rest[b]))

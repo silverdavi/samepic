@@ -18,6 +18,7 @@ FEATURES = 500
 FLAT = 2.0  # below this contrast there is nothing to compare
 _tls = threading.local()
 _MODEL = np.fromfile(Path(__file__).with_name("tiny.onnx"), np.uint8)
+FLASH = np.load(Path(__file__).with_name("flash.npy"))
 
 
 class Unreadable(ValueError):
@@ -26,9 +27,9 @@ class Unreadable(ValueError):
 
 @dataclass
 class Print:
-    whole: np.ndarray  # 64 numbers from the tiny network
-    thumb: np.ndarray  # small grey square, for the last check
-    shape: tuple[int, int]  # height, width the features were found at
+    whole: np.ndarray  # 64 numbers from the tiny network (`flash` has its own, even smaller one)
+    thumb: np.ndarray | None = None  # small grey square, for the last check (`flash`: 32 x 32 details)
+    shape: tuple[int, int] = (0, 0)  # height, width the features were found at
     bits: np.ndarray | None = None  # n x 4 uint64
     spots: np.ndarray | None = None  # n x 4 float32: x, y, size, angle
     flat: bytes | None = None  # set for blank pictures: a digest, so only exact twins match
@@ -93,6 +94,31 @@ def whole(g: np.ndarray) -> np.ndarray:
     x = cv2.resize(g, (128, 128), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
     net.setInput(x[None, None])
     return net.forward()[0].astype(np.float32)
+
+
+def flash(image) -> Print:
+    """The quickest look there is: JPEGs are read at 1/8 size, then a very small network."""
+    if isinstance(image, (str, os.PathLike)):
+        try:
+            image = Path(image).read_bytes()
+        except OSError as e:
+            raise Unreadable(f"cannot read {image}: {e}") from e
+    got = _native.jpeg8(image) if isinstance(image, (bytes, bytearray, memoryview)) else None
+    # not a JPEG, or a small or unusual one: open it the normal way
+    g, turn = got if got and min(got[0].shape) >= 32 else (load(image, 128), 1)
+    z, fine, empty = _native.flash_grey(g, turn, FLASH)
+    return Print(z, fine, flat=blank(load(image)) if empty else None)
+
+
+def flash_files(paths: list) -> list[Print | str]:
+    """Many files at once; for one that cannot be opened, the reason."""
+    out = []
+    for path, z, fine, done in zip(paths, *_native.flash_files(paths, FLASH)):
+        try:
+            out.append(Print(z, fine) if done == 1 else flash(path))
+        except Unreadable as e:
+            out.append(str(e))
+    return out
 
 
 def features(g: np.ndarray, n: int = FEATURES) -> tuple[np.ndarray, np.ndarray]:

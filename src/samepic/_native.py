@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import ctypes
 import math
+import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -21,6 +23,11 @@ for _name, _res, _args in (
     ("ix_check", None, [_V, _I, _U64, _F32, _I, _I32, _I, _F, _F, _I, _V, _I, _I32, _F32]),
     ("check", _I, [_I, _U64, _F32, _I, _U64, _F32, _I, _F, _F, _I, _F32]),
     ("scan", _I, [_I, _F32, _I, _F, _I, _I32, _I32, _I]),
+    ("jpeg8_room", _I, []),
+    ("net_room", _I, []),
+    ("flash_grey", _I, [ndpointer(np.uint8, flags="C"), _I, _I, _I, _F32, _V, _F32, ndpointer(np.int8, flags="C")]),
+    ("flash_files", None, [_V, _I, _F32, _F32, ndpointer(np.int8, flags="C"), ndpointer(np.uint8, flags="C")]),
+    ("jpeg8", _I, [_V, ctypes.c_int64, _V, _I, _V, _V]),
     ("spread", _I, [_I, _F32, _F32, _F, _F, _I, _I, _I32]),
 ):
     getattr(_L, _name).restype, getattr(_L, _name).argtypes = _res, _args
@@ -49,6 +56,45 @@ def scan(row: np.ndarray, skip: int, cut: float, k: int) -> tuple[np.ndarray, np
         hits = np.empty(n, np.int32)
         _L.scan(len(row), row, skip, cut, k, near, hits, n)
     return near[:k], hits[:n]
+
+
+class _Desk(threading.local):
+    """Memory each thread keeps between pictures: asking for it afresh takes longer than using it."""
+
+    def __init__(self):
+        self.out, self.info = np.empty(1 << 18, np.uint8), np.empty(3, np.int32)
+        self.room, self.net = np.empty(_L.jpeg8_room() // 8 + 1, np.uint64), np.empty(_L.net_room() // 8 + 1, np.uint64)
+
+
+_desk = _Desk()
+
+
+def jpeg8(b) -> tuple[np.ndarray, int] | None:
+    """A JPEG as grey at 1/8 size and its Exif orientation, or None if it needs opening the normal way.
+
+    The array is only valid until this thread reads the next one.
+    """
+    a, d = np.frombuffer(b, np.uint8), _desk
+    r = _L.jpeg8(a.ctypes.data, len(a), d.out.ctypes.data, len(d.out), d.info.ctypes.data, d.room.ctypes.data)
+    w, h, turn = d.info.tolist()
+    if r < 0:
+        d.out = np.empty(w * h, np.uint8)
+        r = _L.jpeg8(a.ctypes.data, len(a), d.out.ctypes.data, len(d.out), d.info.ctypes.data, d.room.ctypes.data)
+    return (d.out[: w * h].reshape(h, w), turn) if r > 0 else None
+
+
+def flash_grey(g: np.ndarray, turn: int, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray, bool]:
+    """One grey picture: the `flash` network's numbers, the 32 x 32 details, and whether there is nothing in it."""
+    out, fine = np.empty(64, np.float32), np.empty(1024, np.int8)
+    return out, fine, _L.flash_grey(np.ascontiguousarray(g), g.shape[1], g.shape[0], turn, weights, _desk.net.ctypes.data, out, fine) == 2
+
+
+def flash_files(paths: list, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The same for many JPEG files in one go, from disk to numbers. A 0 means: open that one the normal way."""
+    out, fine, done = np.empty((len(paths), 64), np.float32), np.empty((len(paths), 1024), np.int8), np.empty(len(paths), np.uint8)
+    names = (ctypes.c_wchar_p * len(paths))(*map(os.fspath, paths)) if os.name == "nt" else (ctypes.c_char_p * len(paths))(*map(os.fsencode, paths))
+    _L.flash_files(names, len(paths), weights, out, fine, done)
+    return out, fine, done
 
 
 class Index:

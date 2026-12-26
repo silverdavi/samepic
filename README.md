@@ -54,6 +54,7 @@ Files that can't be opened are listed in `.skipped`, and the rest carry on.
 | `auto` (default) | A quick look first, then a close look at whatever that didn't settle | Almost everything |
 | `accurate` | A close look at every picture | Checking `auto`; it found the same copies in our test |
 | `fast` | Only the quick look, with a 0.45 MB neural network | Resized, re-saved or lightly edited copies |
+| `flash` | One glance: reads JPEGs at an eighth of their size, then uses an even smaller network (0.14 MB) | The same light edits, in big folders of JPEGs |
 
 The close look matches small details between two pictures, works out how one was moved to make the other, then lays them on top of each other to see whether the pixels agree.
 
@@ -65,6 +66,7 @@ We hid copies of known photos among 100,000 others and used the cutoffs that shi
 |---|---|---|---|---|---|
 | **samepic `auto`** | **100%** | **87%** | **54%** | **58%** | 1,136 |
 | samepic `fast` | 82% | 20% | 27% | 7% | 229 |
+| samepic `flash` | 84% | 20% | 34% | 6% | 246 |
 | ImageHash pHash, 64-bit, distance ≤ 8 | 63% | 14% | 31% | 4% | 429 |
 | ImageHash pHash, 256-bit, distance ≤ 70 | 69% | 18% | 33% | 6% | 262 |
 
@@ -82,7 +84,7 @@ Known mix-ups:
 - A lone aeroplane or bird on an empty sky.
 - Mirrored pictures are not matched.
 
-The cutoffs were chosen on this same photo library, so expect somewhat different results on yours.
+The cutoffs were chosen on this same photo library, so expect somewhat different results on yours. `flash` was scored on the hidden copies twice: its first version did worse on the nastiest edits, so we added a check of small details, tuned on separate practice copies.
 
 ## Speed and memory
 
@@ -90,10 +92,21 @@ On an Apple M5 Ultra (36 cores) that was also busy with other work:
 
 | 100,000 photos of about 640 × 480 | Time | Peak memory |
 |---|---|---|
+| `flash` | about 10 s | 1.5 GB |
 | `fast` | about 40 s | 3.3 GB |
 | `auto` | about 2.5 min | 12 GB |
 
-For comparison, ImageHash fingerprinted the same photos in 14 s using 24 processes. samepic does more work and is slower. Everything is kept in memory, and nothing is saved between runs yet.
+Everything is kept in memory, and nothing is saved between runs yet.
+
+`flash` is faster than ImageHash. Time to read and fingerprint one JPEG on one core:
+
+| | about 640 × 480 | several megapixels |
+|---|---|---|
+| **samepic `flash`** | **0.47 ms** | **3.4 ms** |
+| ImageHash pHash | 1.4 ms | 14 ms |
+| ImageHash pHash, with Pillow told to read JPEGs small (`draft`) | 1.0 ms | 8.5 ms |
+
+With 24 workers each, `flash` read about 40,000 of the small photos a second and pHash about 12,500. The gain is for JPEGs: other formats have to be opened in full. The other modes do more work and are slower than ImageHash.
 
 ## Where it has been tested
 
