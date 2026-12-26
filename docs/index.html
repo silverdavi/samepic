@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page may only talk to its own site, so pictures cannot be sent anywhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>samepic demo</title>
+<meta name="description" content="Drop in two pictures and see whether one is a copy of the other, even after a crop, a filter, a screenshot or a tilt. Runs in your browser; nothing is uploaded.">
+<meta property="og:title" content="samepic: is it the same picture?">
+<meta property="og:description" content="Crop it, tilt it, darken it, cover it. See when samepic stops recognising it.">
+<meta property="og:image" content="https://raw.githubusercontent.com/silverdavi/samepic/main/docs/examples.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23b0122b'/%3E%3Crect x='6' y='6' width='14' height='14' fill='%23fff'/%3E%3Crect x='12' y='12' width='14' height='14' fill='none' stroke='%2338e0d0' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="demo/demo.css">
+</head>
+<body>
+<header class="band top">
+  <a class="name" href="https://github.com/silverdavi/samepic">samepic</a>
+  <nav><a href="#results">Test results</a><a href="#install">Install</a><a href="https://github.com/silverdavi/samepic">GitHub</a></nav>
+</header>
+
+<main>
+<section class="band lab">
+  <div class="intro">
+    <h1>Is it the same picture?</h1>
+    <p>samepic spots copies after crops, filters, screenshots and tilts. Change the photo until it gives up, or try two of your own. Pictures stay on your device.</p>
+  </div>
+
+  <div class="stage" id="stage">
+    <figure class="a" id="dropA">
+      <figcaption>Original</figcaption>
+      <div class="print"><canvas id="A" role="img" aria-label="The original picture"></canvas></div>
+      <div class="row" id="photos"></div>
+    </figure>
+    <figure class="b" id="dropB">
+      <figcaption id="nameB">Your edit</figcaption>
+      <div class="print"><canvas id="B" role="img" aria-label="The picture being compared"></canvas></div>
+      <div class="row"><button type="button" id="pickB">Pick a file</button><button type="button" id="back" hidden>Back to editing</button></div>
+    </figure>
+    <div class="answer">
+      <p class="score"><output id="score">&nbsp;</output> <strong id="word">Loading</strong></p>
+      <div class="scale" aria-hidden="true"><i id="needle"></i></div>
+      <p id="why" aria-live="polite">Fetching the engine (0.5 MB).</p>
+    </div>
+    <figure class="over" id="over">
+      <figcaption id="nameO">One laid over the other</figcaption>
+      <div class="print"><canvas id="O" role="img" aria-label="One picture laid over the other where they match"></canvas><p id="none">Nothing lines up.</p></div>
+      <label class="wipe" id="wipeRow"><span>Slide to compare</span><input type="range" id="wipe" min="0" max="100" value="55"></label>
+    </figure>
+    <form class="tools" id="tools">
+      <div class="row presets" id="presets" role="group" aria-label="Ready-made edits"></div>
+      <div class="sliders" id="sliders"></div>
+      <div class="row" id="switches"></div>
+    </form>
+  </div>
+  <p class="note" id="note" role="status"></p>
+</section>
+
+<section class="band results" id="results">
+  <div>
+    <h2>It finds far more copies than a picture hash</h2>
+    <p>We hid edited copies among 100,000 photos and counted how many each tool found. ImageHash is a popular Python package for this, here with its 64-bit pHash at distance 8. The test used samepic 0.2.0.</p>
+    <p>It is not perfect. It can mix up the same stop sign or logo in different places, group photos taken moments apart, and miss mirrored pictures. Look before you delete anything.</p>
+    <p><a href="https://github.com/silverdavi/samepic#how-good-is-it">How we tested, with every mode</a></p>
+  </div>
+  <div class="bars" id="bars"></div>
+</section>
+
+<section class="band install" id="install">
+  <div>
+    <h2>Use it in Python</h2>
+    <p>It needs only NumPy and OpenCV, on Mac, Windows or Linux. It never deletes or changes your files.</p>
+    <p class="row"><a class="button" href="https://github.com/silverdavi/samepic">Code on GitHub</a><a class="button plain" href="https://pypi.org/project/samepic/">PyPI</a></p>
+  </div>
+  <div class="code">
+    <button type="button" id="copy">Copy install line</button>
+    <pre><code>pip install samepic
+
+import samepic
+samepic.compare("a.jpg", "b.jpg")        # 0 to 100; 50+ is a copy
+samepic.find("photo.jpg", "my_photos/")  # closest copies in a folder
+samepic.dedupe("my_photos/")             # groups of copies</code></pre>
+  </div>
+</section>
+</main>
+
+<footer class="band">
+  <p>This page runs samepic's own C code and network in your browser. On 806 test pairs it gave the same answer as the Python package 804 times.</p>
+  <p>Photos: Stefan van der Walt (cat, CC0), Rachel Michetti (coffee, CC0), SpaceX (rocket, public domain).</p>
+</footer>
+<input type="file" id="file" accept="image/*" hidden>
+<script src="demo/demo.js"></script>
+</body>
+</html>
