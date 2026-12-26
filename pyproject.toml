@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "samepic"
+version = "0.1.0"
+description = "Find copies of a picture, even after crops, screenshots, filters and re-saves"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["numpy>=1.24", "opencv-python-headless>=4.8"]
+keywords = ["duplicate images", "near duplicate", "perceptual hash", "copy detection", "image matching"]
+
+[project.urls]
+Homepage = "https://github.com/silverdavi/samepic"
+Issues = "https://github.com/silverdavi/samepic/issues"
+
+[project.optional-dependencies]
+test = ["pytest", "pillow"]
+
+[project.scripts]
+samepic = "samepic.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+samepic = ["tiny.onnx", "py.typed"]
+
+[tool.cibuildwheel]
+build = "cp310-*"  # one package per system works on every Python from 3.10 up
+skip = "*-musllinux*"
+build-frontend = "build[uv]"
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"

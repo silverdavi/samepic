@@ -1,0 +1,234 @@
+import io
+import json
+import os
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+import pytest
+
+import samepic
+from samepic import _api, _print
+from samepic.__main__ import main
+
+
+def scene(seed, w=640, h=480):
+    """A made-up picture with plenty of shapes, different for every seed."""
+    r = np.random.default_rng(seed)
+    im = cv2.resize(r.integers(0, 255, (6, 8, 3), np.uint8), (w, h), interpolation=cv2.INTER_CUBIC)
+    for _ in range(60):
+        c = tuple(int(x) for x in r.integers(0, 255, 3))
+        x, y, s = int(r.integers(0, w)), int(r.integers(0, h)), int(r.integers(8, 70))
+        kind = r.integers(0, 3)
+        if kind == 0:
+            cv2.circle(im, (x, y), s // 2, c, -1)
+        elif kind == 1:
+            cv2.rectangle(im, (x, y), (x + s, y + int(r.integers(8, 70))), c, -1)
+        else:
+            cv2.line(im, (x, y), (x + int(r.integers(-90, 90)), y + int(r.integers(-90, 90))), c, int(r.integers(2, 9)))
+    return im
+
+
+def jpeg(im, q=85):
+    return cv2.imencode(".jpg", im[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, q])[1].tobytes()
+
+
+def screenshot(im):
+    out = np.full((im.shape[0] + 200, im.shape[1] + 40, 3), 250, np.uint8)
+    out[80:-120, 20:-20] = im
+    return out
+
+
+EDITS = {
+    "same": lambda im: im,
+    "resize": lambda im: cv2.resize(im, None, fx=0.4, fy=0.4, interpolation=cv2.INTER_AREA),
+    "crop": lambda im: im[40:420, 60:560],
+    "screenshot": screenshot,
+    "dark": lambda im: (im * 0.5).astype(np.uint8),
+    "rotate": lambda im: cv2.warpAffine(im, cv2.getRotationMatrix2D((320, 240), 20, 1), (640, 480)),
+}
+
+
+@pytest.fixture
+def folder(tmp_path):
+    for i in range(8):
+        (tmp_path / f"photo{i}.jpg").write_bytes(jpeg(scene(i)))
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "photo3 crop.jpg").write_bytes(jpeg(EDITS["crop"](scene(3))))
+    (tmp_path / "sub" / "photo5 shot.png").write_bytes(cv2.imencode(".png", screenshot(scene(5))[:, :, ::-1])[1].tobytes())
+    return tmp_path
+
+
+@pytest.mark.parametrize("mode", ["auto", "accurate"])
+@pytest.mark.parametrize("edit", EDITS)
+def test_edits_are_copies(mode, edit):
+    assert samepic.compare(scene(1), EDITS[edit](scene(1)), mode=mode) >= 50
+
+
+@pytest.mark.parametrize("mode", samepic._api.MODES)
+def test_different_pictures_are_not_copies(mode):
+    assert all(samepic.compare(scene(i), scene(i + 1), mode=mode) < 50 for i in range(6))
+
+
+@pytest.mark.parametrize("mode", samepic._api.MODES)
+def test_order_does_not_matter(mode):
+    a, b = scene(1), EDITS["crop"](scene(1))
+    assert samepic.compare(a, b, mode=mode) == samepic.compare(b, a, mode=mode)
+
+
+def test_dedupe_groups_a_folder(folder):
+    r = samepic.dedupe(folder)
+    assert sorted(sorted(p.name for p in g) for g in r) == [["photo3 crop.jpg", "photo3.jpg"], ["photo5 shot.png", "photo5.jpg"]]
+    assert (len(r), r.extras, r.checked, r.skipped) == (2, 2, 10, {})
+
+
+def test_accurate_and_auto_agree_and_threads_do_not_matter(folder):
+    want = samepic.dedupe(folder, threads=1).groups
+    assert samepic.dedupe(folder, threads=4).groups == want
+    assert samepic.dedupe(folder, mode="accurate").groups == want
+
+
+def test_find(folder):
+    hits = samepic.find(EDITS["screenshot"](scene(3)), folder)
+    assert {h.image.name for h in hits} == {"photo3.jpg", "photo3 crop.jpg"}
+    assert hits[0].score >= hits[-1].score >= 50
+    assert samepic.find(scene(99), folder) == []
+
+
+def test_library_can_be_searched_and_grouped(folder):
+    lib = samepic.Library(folder)
+    for i in range(3):
+        assert lib.find(scene(i))[0].image.name == f"photo{i}.jpg"
+    assert len(lib.groups()) == 2 and len(lib) == 10
+
+
+def test_every_kind_of_input_gives_the_same_answer(tmp_path):
+    from PIL import Image
+
+    im = scene(2)
+    png = cv2.imencode(".png", im[:, :, ::-1])[1].tobytes()
+    (tmp_path / "a.png").write_bytes(png)
+    kinds = [im, png, tmp_path / "a.png", str(tmp_path / "a.png"), Image.open(io.BytesIO(png)), im.astype(np.float32) / 255, np.dstack([im, np.full(im.shape[:2], 255, np.uint8)])]
+    assert all(samepic.compare(im, k) == 100 for k in kinds)
+
+
+def test_sideways_phone_photos_are_turned_upright():
+    from PIL import Image
+
+    im, buf = Image.fromarray(scene(4)), io.BytesIO()
+    exif = im.getexif()
+    exif[274] = 6
+    im.save(buf, "JPEG", exif=exif, quality=90)
+    g = _print.load(buf.getvalue())
+    assert g.shape[0] > g.shape[1]
+
+
+def test_blank_pictures_only_match_themselves():
+    white, black = np.full((200, 300, 3), 255, np.uint8), np.zeros((200, 300, 3), np.uint8)
+    assert samepic.compare(white, white) == 100
+    assert samepic.compare(white, black) == 0
+    assert samepic.compare(white, scene(1)) == 0
+    assert [len(g) for g in samepic.dedupe([white, black, white, scene(1), scene(2)])] == [2]
+
+
+@pytest.mark.parametrize("bad", [b"", b"not a picture", b"\xff\xd8\xff\xe0", b"\xff\xd8" + b"\xff" * 50, np.zeros((0, 3)), np.zeros(5)])
+def test_bad_input_says_so(bad):
+    with pytest.raises(samepic.Unreadable):
+        samepic.compare(bad, scene(1))
+
+
+def test_damaged_files_are_skipped_not_fatal(folder):
+    (folder / "broken.jpg").write_bytes(b"nope")
+    r = samepic.dedupe(folder)
+    assert len(r) == 2 and [p.name for p in r.skipped] == ["broken.jpg"] and r.checked == 11
+
+
+@pytest.mark.parametrize("mode", samepic._api.MODES)
+@pytest.mark.parametrize("n", [0, 1, 2, 3])
+def test_tiny_libraries(n, mode):
+    assert len(samepic.dedupe([scene(i) for i in range(n)], mode=mode)) == 0
+    assert len(samepic.dedupe([scene(7)] * n, mode=mode)) == (n > 1)
+    assert samepic.find(scene(50), [scene(i) for i in range(n)], mode=mode) == []
+
+
+@pytest.mark.parametrize("shape", [(1, 1), (1, 500), (500, 1), (5, 5), (3, 2000)])
+def test_odd_shapes_do_not_crash(shape):
+    im = np.random.default_rng(0).integers(0, 255, shape, np.uint8)
+    assert 0 <= samepic.compare(im, scene(1), mode="accurate") <= 100
+    samepic.dedupe([im, scene(1), scene(2)], mode="accurate")
+
+
+def test_clear_errors(folder):
+    with pytest.raises(ValueError, match="mode"):
+        samepic.compare(scene(1), scene(1), mode="turbo")
+    with pytest.raises(FileNotFoundError):
+        samepic.dedupe(folder / "missing")
+    with pytest.raises(TypeError):
+        samepic.dedupe(scene(1))
+
+
+def test_large_blocks_give_the_same_pairs(monkeypatch):
+    """The nearest-neighbour step works in blocks; check it against the plain answer."""
+    r = np.random.default_rng(0)
+    z = r.normal(size=(5000, 64)).astype(np.float32)
+    z[4000:4050] = z[:50] + r.normal(size=(50, 64)) * 0.02
+    z /= np.linalg.norm(z, axis=1, keepdims=True)
+    lib = samepic.Library([])
+    lib._whole = z
+    pairs, near = lib._alike(np.arange(5000), 0.9, 4)
+    assert set(pairs) == {(i, i + 4000) for i in range(50)}
+    assert near.shape == (5000, 4) and all(i + 4000 in near[i] for i in range(50))
+
+
+def test_command_line(folder, capsys):
+    a, b = str(folder / "photo3.jpg"), str(folder / "sub" / "photo3 crop.jpg")
+    assert main(["compare", a, b, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["copy"] is True
+    assert main(["dedupe", str(folder), "--json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["groups"]) == 2
+    assert main(["find", a, str(folder)]) == 0
+    assert "photo3 crop.jpg" in capsys.readouterr().out
+    assert main(["compare", a, "missing.jpg"]) == 2
+    assert "missing.jpg" in capsys.readouterr().err
+
+
+def test_scan_matches_plain_numpy():
+    r = np.random.default_rng(1)
+    for n in (1, 2, 5, 3000):
+        row = r.normal(size=n).astype(np.float32)
+        near, hits = samepic._native.scan(row, 0, 0.1, min(4, n - 1))
+        rest = np.r_[-np.inf, row[1:]]
+        assert near.tolist() == np.argsort(-rest)[: len(near)].tolist() and hits.tolist() == np.flatnonzero(rest >= 0.1).tolist()
+
+
+def plane(seed, sky):
+    """A lone dark shape on an empty sky: the pictures that are easiest to mix up."""
+    im = np.linspace(sky - 25, sky + 25, 480)[:, None, None] * np.ones((1, 640, 3))
+    im = im.astype(np.uint8)
+    r = np.random.default_rng(seed)
+    x, y = int(r.integers(200, 440)), int(r.integers(150, 330))
+    cv2.fillPoly(im, [(np.array([x, y]) + r.integers(-70, 70, (6, 2))).astype(np.int32)], (30, 30, 30))
+    return im
+
+
+def test_empty_skies_are_not_copies_of_each_other():
+    ims = [plane(i, 150 + 8 * i) for i in range(8)]
+    assert len(samepic.dedupe(ims)) == 0
+    assert len(samepic.dedupe(ims + [cv2.resize(ims[3], (320, 240))])) == 1
+
+
+def test_a_shared_sign_is_not_a_copy():
+    """Two different scenes with the same small logo in them."""
+    a, b, logo = scene(20), scene(21), scene(22, 90, 90)
+    a[30:120, 40:130] = logo
+    b[330:420, 500:590] = logo
+    assert samepic.compare(a, b, mode="accurate") < 50
+
+
+def test_any_file_name_can_be_printed_into_a_pipe(tmp_path):
+    for name in ("b\u00fccher \u5199\u771f.jpg", "b.jpg"):
+        (tmp_path / name).write_bytes(jpeg(scene(1)))
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+    r = subprocess.run([sys.executable, "-m", "samepic", "dedupe", str(tmp_path)], capture_output=True, env=env)
+    assert r.returncode == 0 and "\u5199\u771f.jpg" in r.stdout.decode("utf-8")
