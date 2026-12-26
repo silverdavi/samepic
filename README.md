@@ -14,13 +14,43 @@ It needs only NumPy and OpenCV. There is no graphics card to set up, nothing ext
 
 ## Install
 
-Not on PyPI yet. From a copy of this folder:
+Python 3.10 or newer. Not on PyPI yet, so pick the line for your system:
+
+**Mac, Apple chip**
 
 ```bash
-pip install ./samepic
+pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-macosx_11_0_arm64.whl
 ```
 
-This compiles a small C file, so you need a C compiler. Python 3.10 or newer.
+**Mac, Intel**
+
+```bash
+pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-macosx_10_9_x86_64.whl
+```
+
+**Linux, Intel or AMD**
+
+```bash
+pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+```
+
+**Linux, ARM**
+
+```bash
+pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl
+```
+
+**Windows**
+
+```bash
+pip install https://github.com/silverdavi/samepic/releases/download/v0.1.0/samepic-0.1.0-cp310-abi3-win_amd64.whl
+```
+
+On anything else, this builds it for you and needs a C compiler:
+
+```bash
+pip install git+https://github.com/silverdavi/samepic
+```
 
 ## Use
 
@@ -97,11 +127,13 @@ For comparison, ImageHash fingerprinted the same photos in 14 s using 24 process
 
 All tests pass, and the same photos give the same copies and groups, on:
 
-| System | Python | Installed from |
-|---|---|---|
-| macOS, Apple chip | 3.10, 3.12, 3.14 | source |
-| Ubuntu 24.04, Intel | 3.10, 3.14 | source (GCC 13) |
-| Amazon Linux 2023, ARM | 3.10, 3.14 | source (GCC 11) |
-| Windows Server 2025, Intel | 3.10, 3.14 | source (Microsoft Build Tools 2022), and a ready-made package built with Zig |
+| System | Python |
+|---|---|
+| macOS, Apple chip | 3.10, 3.12, 3.14 |
+| Ubuntu 24.04, Intel | 3.10, 3.14 |
+| Amazon Linux 2023, ARM | 3.10, 3.14 |
+| Windows Server 2025, Intel | 3.10, 3.14 |
+
+The automatic tests also run on Intel Macs and on every change. Alpine Linux is not supported by the ready-made packages.
 
 The network was trained on photos from the COCO data set. MIT licence.
