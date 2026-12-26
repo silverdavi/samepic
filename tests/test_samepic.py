@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import samepic
-from samepic import _api, _print
+from samepic import _api, _native, _print
 from samepic.__main__ import main
 
 
@@ -288,3 +288,28 @@ def test_flash_reads_a_folder_like_single_files(tmp_path):
     library = samepic.Library(tmp_path, mode="flash")
     assert len(library.skipped) == 1
     assert sorted(map(len, library.groups())) == [3, 3, 3]
+
+
+@pytest.mark.parametrize("size", [(320, 240), (240, 320), (320, 33), (61, 57), (32, 32)])
+def test_features_match_opencv(size):
+    grey = cv2.cvtColor(cv2.resize(scene(1), size, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    bits, spots = _native.features(grey, 500)
+    # every corner OpenCV keeps, described at our points
+    theirs = cv2.ORB_create(1500, 1.2, 8, 15, 0, 2, cv2.ORB_HARRIS_SCORE, 31, 7).detectAndCompute(grey, None)
+    if theirs[1] is None:
+        assert len(bits) == 0
+        return
+    at = np.array([(*p.pt, p.size) for p in theirs[0]])
+    gap = np.abs(at[None] - spots[:, None, :3]).max(2)
+    assert (gap.min(1) < 0.1).mean() > 0.98
+    apart = np.unpackbits((bits.view(np.uint8)[:, None] ^ theirs[1][None]), axis=2).sum(2)
+    assert (np.where(gap < 0.1, apart, 256).min(1) <= 20).mean() > 0.98
+
+
+def test_features_of_awkward_pictures():
+    r = np.random.default_rng(0)
+    for shape in ((320, 1), (1, 320), (31, 320), (32, 320), (320, 32), (45, 38)):
+        for grey in (r.integers(0, 256, shape, np.uint8), np.zeros(shape, np.uint8), np.full(shape, 255, np.uint8)):
+            bits, spots = _native.features(grey, 500)
+            assert len(bits) == len(spots) <= 500 and np.isfinite(spots).all()
+            assert (spots[:, 0] < shape[1]).all() and (spots[:, 1] < shape[0]).all()

@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "samepic"
-version = "0.2.0"
+version = "0.3.0"
 description = "Find copies of a picture, even after crops, screenshots, filters and re-saves"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND BSD-3-Clause"
+license-files = ["LICENSE", "LICENSE-ORB.txt"]
 dependencies = ["numpy>=1.24", "opencv-python-headless>=4.8"]
 keywords = ["duplicate images", "near duplicate", "perceptual hash", "copy detection", "image matching"]
 

@@ -28,17 +28,13 @@ for _name, _res, _args in (
     ("flash_grey", _I, [ndpointer(np.uint8, flags="C"), _I, _I, _I, _F32, _V, _F32, ndpointer(np.int8, flags="C")]),
     ("flash_files", None, [_V, _I, _F32, _F32, ndpointer(np.int8, flags="C"), ndpointer(np.uint8, flags="C")]),
     ("jpeg8", _I, [_V, ctypes.c_int64, _V, _I, _V, _V]),
-    ("spread", _I, [_I, _F32, _F32, _F, _F, _I, _I, _I32]),
+    ("orb_room", ctypes.c_int64, [_I, _I, _I]),
+    ("orb", _I, [ndpointer(np.uint8, flags="C"), _I, _I, _I, _I, _V, _U64, _F32]),
 ):
     getattr(_L, _name).restype, getattr(_L, _name).argtypes = _res, _args
 
 MAX_BITS, RATIO, TOLERANCE, GUESSES = 72, 0.9, 3.5, 60
 TABLES, VOTE_BITS, CROWDED, SHORTLIST, MIN_VOTES = 12, 60, 50, 8, 3
-
-
-def spread(xy: np.ndarray, strength: np.ndarray, shape, n: int) -> np.ndarray:
-    out = np.empty(n, np.int32)
-    return out[: _L.spread(len(xy), np.ascontiguousarray(xy.reshape(-1, 2)), strength, shape[1], shape[0], 5, n, out)]
 
 
 def agree(p, q) -> tuple[int, np.ndarray]:
@@ -64,9 +60,21 @@ class _Desk(threading.local):
     def __init__(self):
         self.out, self.info = np.empty(1 << 18, np.uint8), np.empty(3, np.int32)
         self.room, self.net = np.empty(_L.jpeg8_room() // 8 + 1, np.uint64), np.empty(_L.net_room() // 8 + 1, np.uint64)
+        self.orb = np.empty(0, np.uint64)
 
 
 _desk = _Desk()
+
+
+def features(g: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Up to n ORB features of a grey picture: 256 bits each, and x, y, size, angle."""
+    h, w = g.shape
+    room = _L.orb_room(w, h, 3 * n)
+    if len(_desk.orb) * 8 < room:
+        _desk.orb = np.empty(room // 8 + 1, np.uint64)
+    bits, spots = np.empty((n, 4), np.uint64), np.empty((n, 4), np.float32)
+    k = _L.orb(np.ascontiguousarray(g), w, h, 3 * n, n, _desk.orb.ctypes.data, bits, spots) if room else 0
+    return (bits, spots) if k == n else (bits[:k].copy(), spots[:k].copy())
 
 
 def jpeg8(b) -> tuple[np.ndarray, int] | None:

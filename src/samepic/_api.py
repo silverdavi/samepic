@@ -161,7 +161,7 @@ class Library:
         self.mode, self.threads = _mode(mode), _threads(threads)
         items, self.pictures, self.skipped = _pictures(pictures), [], {}
         if self.threads > 1:
-            cv2.setNumThreads(1)  # we already use every core, one picture each
+            cv2.setNumThreads(0)  # we already use every core, one picture each (1 would still mean "all" on a Mac)
         self._grey: dict[int, np.ndarray] = {}
         budget = GREY_BUDGET // (320 * 320)
         detail = self.mode == "accurate"

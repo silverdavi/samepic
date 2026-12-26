@@ -122,30 +122,12 @@ def flash_files(paths: list) -> list[Print | str]:
 
 
 def features(g: np.ndarray, n: int = FEATURES) -> tuple[np.ndarray, np.ndarray]:
-    orb = getattr(_tls, "orb", None)
-    if orb is None:
-        orb = _tls.orb = cv2.ORB_create(FEATURES * 3, 1.2, 8, 15, 0, 2, cv2.ORB_HARRIS_SCORE, 31, 7)
-    none = np.zeros((0, 4), np.uint64), np.zeros((0, 4), np.float32)
-    if min(g.shape) < 32:  # too thin to hold a single feature
-        return none
-    k = orb.detect(g, None)
-    if len(k) < 4:
-        return none
-    # share the strongest corners over a grid, so lettering in one place can't take them all
-    pick = _native.spread(cv2.KeyPoint_convert(k).astype(np.float32), np.array([p.response for p in k], np.float32), g.shape, n)
-    k = [k[i] for i in pick]
-    for i, p in enumerate(k):
-        p.class_id = i  # OpenCV regroups them, so remember the order
-    k, d = orb.compute(g, k)
-    if d is None or len(k) < 4:
-        return none
-    r = np.argsort([p.class_id for p in k])
-    a = np.array([(*p.pt, p.size, np.pi / 180 * p.angle) for p in k], np.float32)
-    return np.ascontiguousarray(d[r]).view(np.uint64), np.ascontiguousarray(a[r])
+    bits, spots = _native.features(g, n)
+    return (bits, spots) if len(bits) >= 4 else (bits[:0], spots[:0])
 
 
 def blank(g: np.ndarray) -> bytes | None:
-    return hashlib.blake2b(g.tobytes(), digest_size=16).digest() if g.std() < FLAT else None
+    return hashlib.blake2b(g.tobytes(), digest_size=16).digest() if cv2.meanStdDev(g)[1][0, 0] < FLAT else None
 
 
 def quick(g: np.ndarray) -> Print:

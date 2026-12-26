@@ -2,6 +2,7 @@
 // Built as a small Python extension, but called through ctypes so the GIL is released.
 #define Py_LIMITED_API 0x030A0000
 #include <Python.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,7 +81,7 @@ API int ix_shortlist(const Ix *x, int nq, const uint64_t *q, const float *qk, in
 API void ix_check(const Ix *x, int nq, const uint64_t *q, const float *qk, int K, const int32_t *c, int maxd, float ratio, float tol, int guesses, const int32_t *votes, int minv, int32_t *score, float *T) {
   for (int i = 0; i < K; i++) score[i] = c[i] < 0 || (votes && votes[i] < minv) ? 0 : check(nq, q, qk, x->off[c[i]+1]-x->off[c[i]], x->d+4*(size_t)x->off[c[i]], x->kp+4*(size_t)x->off[c[i]], maxd, ratio, tol, guesses, T + 6*i); }
 // Strongest corners shared over a G x G grid, strongest-first so a prefix is a good small set.
-API int spread(int n, const float *xy, const float *resp, float w, float h, int G, int nf, int32_t *out) {
+static int spread(int n, const float *xy, const float *resp, float w, float h, int G, int nf, int32_t *out) {
   int32_t cnt[256] = {0}, st[257] = {0}, *c = malloc(4*n+4), *o = malloc(4*n+4); int k = 0;
   for (int i = 0; i < n; i++) { int a = xy[2*i]*G/w, b = xy[2*i+1]*G/h; a = a < 0 ? 0 : a >= G ? G-1 : a; b = b < 0 ? 0 : b >= G ? G-1 : b; c[i] = b*G+a; cnt[c[i]]++; } for (int i = 0; i < G*G; i++) st[i+1] = st[i]+cnt[i];
   int p[256]; for (int i = 0; i < G*G; i++) p[i] = st[i]; for (int i = 0; i < n; i++) { int g = c[i], j = p[g]++; while (j > st[g] && resp[o[j-1]] < resp[i]) { o[j] = o[j-1]; j--; } o[j] = i; }
@@ -227,6 +228,120 @@ API void flash_files(const Path *const *path, int n, const float *weights, float
     if (r < 0) { int want = info[0]*info[1]; uint8_t *q = realloc(g, (size_t)want); if (!q) continue; g = q; cap = want; r = jpeg8(f, (int64_t)len, g, cap, info, h); }
     if (r > 0 && info[0] >= 32 && info[1] >= 32) done[i] = (uint8_t)flash_grey(g, info[0], info[1], info[2], weights, z, out+(size_t)i*NOUT, fine+(size_t)i*1024); }
   free(f); free(g); free(h); free(z); }
+
+// ---------------------------------------------------------------------------------------------------------
+// Features: ORB, giving the same points and descriptions as OpenCV's, in one call that never holds Python's lock.
+// 16 numbers at a time. Spelled out because not every compiler works this out by itself.
+#if defined(__ARM_NEON)
+typedef uint8x16_t V;
+#define LD(p) vld1q_u8(p)
+#define ST(p, a) vst1q_u8(p, a)
+#define LESS(a, b) vqsubq_u8(a, b)   // a-b, but never below 0
+#define MIN(a, b) vminq_u8(a, b)
+#define MAX(a, b) vmaxq_u8(a, b)
+#define ALL(x) vdupq_n_u8(x)
+#elif defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+typedef __m128i V;
+#define LD(p) _mm_loadu_si128((const __m128i *)(p))
+#define ST(p, a) _mm_storeu_si128((__m128i *)(p), a)
+#define LESS(a, b) _mm_subs_epu8(a, b)
+#define MIN(a, b) _mm_min_epu8(a, b)
+#define MAX(a, b) _mm_max_epu8(a, b)
+#define ALL(x) _mm_set1_epi8((char)(x))
+#else
+typedef struct { uint8_t a[16]; } V;
+#define EACH(e) V o; for (int i = 0; i < 16; i++) o.a[i] = (uint8_t)(e); return o
+static V LD(const uint8_t *p) { V o; memcpy(&o, p, 16); return o; }
+static void ST(uint8_t *p, V a) { memcpy(p, &a, 16); }
+static V LESS(V a, V b) { EACH(a.a[i] > b.a[i] ? a.a[i]-b.a[i] : 0); }
+static V MIN(V a, V b) { EACH(a.a[i] < b.a[i] ? a.a[i] : b.a[i]); }
+static V MAX(V a, V b) { EACH(a.a[i] > b.a[i] ? a.a[i] : b.a[i]); }
+static V ALL(int x) { EACH(x); }
+#endif
+enum { LV = 8, PAD = 32, EDGE = 15, SIDE = 2048 };   // levels, spare pixels round each, how near the edge a point may be, longest side taken
+typedef struct { int x, y, l; float r; } Pt;
+typedef struct { uint8_t *im, *soft; int w, h, s; } Level;
+static float kth(float *a, int n, int k) {   // the k-th largest
+  int l = 0, r = n-1; while (l < r) { float p = a[(l+r)/2]; int i = l, j = r; while (i <= j) { while (a[i] > p) i++; while (a[j] < p) j--; if (i <= j) { float t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; } } if (k <= j) r = j; else if (k >= i) l = i; else break; } return a[k]; }
+static void mirror(uint8_t *a, int w, int h, int s) {   // continue the picture past its edges
+  for (int y = 0; y < h; y++) { uint8_t *r = a+(size_t)y*s; for (int i = 1; i <= PAD; i++) { r[-i] = r[i < w ? i : w-1]; r[w-1+i] = r[w-1-i > 0 ? w-1-i : 0]; } }
+  uint8_t *t = a-PAD; for (int i = 1; i <= PAD; i++) { memcpy(t-(ptrdiff_t)i*s, t+(ptrdiff_t)(i < h ? i : h-1)*s, (size_t)s); memcpy(t+(ptrdiff_t)(h-1+i)*s, t+(ptrdiff_t)(h-1-i > 0 ? h-1-i : 0)*s, (size_t)s); } }
+static void smaller(const Level *a, Level *b) {
+  int xi[SIDE], W = b->w, H = b->h, have[2] = {-1, -1}; uint16_t xf[SIDE], r[2][SIDE]; double fx = (double)a->w/W, fy = (double)a->h/H;
+  for (int x = 0; x < W; x++) { double v = (x+.5)*fx-.5; v = v < 0 ? 0 : v; int i = (int)v; i = i > a->w-2 ? a->w-2 : i; int f = (int)lrint((v-i)*256); xi[x] = i; xf[x] = (uint16_t)(f > 256 ? 256 : f); }
+  for (int y = 0; y < H; y++) { double v = (y+.5)*fy-.5; v = v < 0 ? 0 : v; int i = (int)v; i = i > a->h-2 ? a->h-2 : i; int f = (int)lrint((v-i)*256); f = f > 256 ? 256 : f;
+    for (int k = i; k < i+2; k++) if (have[k&1] != k) { const uint8_t *p = a->im+(size_t)k*a->s; uint16_t *t = r[k&1]; for (int x = 0; x < W; x++) t[x] = (uint16_t)(p[xi[x]]*(256-xf[x])+p[xi[x]+1]*xf[x]); have[k&1] = k; }
+    const uint16_t *p = r[i&1], *q = r[(i+1)&1]; uint8_t *d = b->im+(size_t)y*b->s; for (int x = 0; x < W; x++) d[x] = (uint8_t)(((uint32_t)p[x]*(uint32_t)(256-f)+(uint32_t)q[x]*(uint32_t)f+32768) >> 16); } }
+static void across(const uint8_t *RS p, int s, uint16_t *RS u, int n) { for (int x = 0; x < n; x++) u[x] = (uint16_t)(56*p[x]+49*(p[x-s]+p[x+s])+34*(p[x-2*s]+p[x+2*s])+17*(p[x-3*s]+p[x+3*s])); }
+static void along(const uint16_t *RS u, uint8_t *RS d, int n) { for (int x = 3; x < n-3; x++) d[x] = (uint8_t)((56u*u[x]+49u*(u[x-1]+u[x+1])+34u*(u[x-2]+u[x+2])+17u*(u[x-3]+u[x+3])+32768u) >> 16); }
+static void soften7(const Level *a) {   // 7 x 7, sigma 2, a little past the edges
+  uint16_t t[SIDE+40]; for (int y = -20; y < a->h+20; y++) { ptrdiff_t o = (ptrdiff_t)y*a->s-20; across(a->im+o, a->s, t, a->w+40); along(t, a->soft+o, a->w+40); } }
+static V nine(const V *d) {   // the weakest of 9 neighbours on the ring, for the best place to start
+  V m[24], u = ALL(0); for (int k = 0; k < 24; k++) m[k] = MIN(d[k], d[k+1]); for (int k = 0; k < 22; k++) m[k] = MIN(m[k], m[k+2]); for (int k = 0; k < 16; k++) u = MAX(u, MIN(MIN(m[k], m[k+4]), d[k+8])); return u; }
+static int corners(const Level *a, int T, uint8_t *sc, Pt *out, int l) {   // FAST: 9 of the 16 pixels on a ring all lighter or all darker; keeps the strongest of each 3 x 3
+  static const int8_t R[16][2] = {{0,3},{1,3},{2,2},{3,1},{3,0},{3,-1},{2,-2},{1,-3},{0,-3},{-1,-3},{-2,-2},{-3,-1},{-3,0},{-3,1},{-2,2},{-1,3}};
+  ptrdiff_t of[16]; int n = 0, w = a->w, m = w-2*EDGE+2; uint8_t line[SIDE+16]; V one = ALL(1), least = ALL(T); for (int k = 0; k < 16; k++) of[k] = R[k][0]+(ptrdiff_t)R[k][1]*a->s;
+  for (int y = EDGE-1; y < a->h-EDGE+1; y++) { const uint8_t *c = a->im+(size_t)y*a->s+EDGE-1; for (int x = 0; x < m; x += 16, c += 16) { V v = LD(c), up[25], dn[25]; for (int k = 0; k < 16; k++) { V p = LD(c+of[k]); up[k] = LESS(p, v); dn[k] = LESS(v, p); }
+      for (int k = 16; k < 25; k++) up[k] = up[k-16], dn[k] = dn[k-16]; ST(line+x, LESS(MAX(MAX(nine(up), nine(dn)), least), one)); } memcpy(sc+(size_t)y*w+EDGE-1, line, (size_t)m); }
+  m = w-2*EDGE; for (int y = EDGE; y < a->h-EDGE; y++) { const uint8_t *r = sc+(size_t)y*w+EDGE; for (int x = 0; x < m; x += 16) { const uint8_t *c = r+x, *p = c-w, *q = c+w;
+      V o = MAX(MAX(MAX(LD(p-1), LD(p)), MAX(LD(p+1), LD(c-1))), MAX(MAX(LD(c+1), LD(q-1)), MAX(LD(q), LD(q+1)))); uint8_t yes[16]; uint64_t z[2]; ST(yes, LESS(LD(c), o)); memcpy(z, yes, 16); if (!(z[0]|z[1])) continue;
+      for (int i = 0; i < 16 && x+i < m; i++) if (yes[i]) out[n++] = (Pt){EDGE+x+i, y, l, (float)c[i]}; } } return n; }
+static float harris(const uint8_t *p, int s) {
+  int a = 0, b = 0, c = 0; for (int y = -3; y <= 3; y++) { const uint8_t *q = p+(ptrdiff_t)y*s-3; for (int x = 0; x < 7; x++) { int ix = (q[x+1]-q[x-1])*2+(q[x+1-s]-q[x-1-s])+(q[x+1+s]-q[x-1+s]), iy = (q[x+s]-q[x-s])*2+(q[x+s-1]-q[x-s-1])+(q[x+s+1]-q[x-s+1]); a += ix*ix; b += iy*iy; c += ix*iy; } }
+  float k = 1.f/(4*7*255.f), A = (float)a, B = (float)b, C = (float)c; return (A*B-C*C-.04f*(A+B)*(A+B))*k*k*k*k; }
+static float facing(const uint8_t *p, int s) {   // which way the brightness leans
+  static const int U[16] = {15,15,15,15,14,14,14,13,13,12,11,10,9,8,6,3}; int mx = 0, my = 0; for (int x = -15; x <= 15; x++) mx += x*p[x];
+  for (int v = 1; v <= 15; v++) { int t = 0, m = 0; const uint8_t *a = p+(ptrdiff_t)v*s, *b = p-(ptrdiff_t)v*s; for (int x = -U[v]; x <= U[v]; x++) { t += a[x]-b[x]; m += x*(a[x]+b[x]); } my += v*t; mx += m; } float r = atan2f((float)my, (float)mx); return r < 0 ? r+6.2831853f : r; }
+// The 256 pairs of points ORB compares. From OpenCV, see LICENSE-ORB.txt.
+static const int8_t PAIRS[256][4] = {
+  {8,-3,9,5}, {4,2,7,-12}, {-11,9,-8,2}, {7,-12,12,-13}, {2,-13,2,12}, {1,-7,1,6}, {-2,-10,-2,-4}, {-13,-13,-11,-8}, {-13,-3,-12,-9}, {10,4,11,9}, {-13,-8,-8,-9},
+  {-11,7,-9,12}, {7,7,12,6}, {-4,-5,-3,0}, {-13,2,-12,-3}, {-9,0,-7,5}, {12,-6,12,-1}, {-3,6,-2,12}, {-6,-13,-4,-8}, {11,-13,12,-8}, {4,7,5,1}, {5,-3,10,-3}, {3,-7,6,12},
+  {-8,-7,-6,-2}, {-2,11,-1,-10}, {-13,12,-8,10}, {-7,3,-5,-3}, {-4,2,-3,7}, {-10,-12,-6,11}, {5,-12,6,-7}, {5,-6,7,-1}, {1,0,4,-5}, {9,11,11,-13}, {4,7,4,12}, {2,-1,4,4},
+  {-4,-12,-2,7}, {-8,-5,-7,-10}, {4,11,9,12}, {0,-8,1,-13}, {-13,-2,-8,2}, {-3,-2,-2,3}, {-6,9,-4,-9}, {8,12,10,7}, {0,9,1,3}, {7,-5,11,-10}, {-13,-6,-11,0}, {10,7,12,1},
+  {-6,-3,-6,12}, {10,-9,12,-4}, {-13,8,-8,-12}, {-13,0,-8,-4}, {3,3,7,8}, {5,7,10,-7}, {-1,7,1,-12}, {3,-10,5,6}, {2,-4,3,-10}, {-13,0,-13,5}, {-13,-7,-12,12},
+  {-13,3,-11,8}, {-7,12,-4,7}, {6,-10,12,8}, {-9,-1,-7,-6}, {-2,-5,0,12}, {-12,5,-7,5}, {3,-10,8,-13}, {-7,-7,-4,5}, {-3,-2,-1,-7}, {2,9,5,-11}, {-11,-13,-5,-13},
+  {-1,6,0,-1}, {5,-3,5,2}, {-4,-13,-4,12}, {-9,-6,-9,6}, {-12,-10,-8,-4}, {10,2,12,-3}, {7,12,12,12}, {-7,-13,-6,5}, {-4,9,-3,4}, {7,-1,12,2}, {-7,6,-5,1}, {-13,11,-12,5},
+  {-3,7,-2,-6}, {7,-8,12,-7}, {-13,-7,-11,-12}, {1,-3,12,12}, {2,-6,3,0}, {-4,3,-2,-13}, {-1,-13,1,9}, {7,1,8,-6}, {1,-1,3,12}, {9,1,12,6}, {-1,-9,-1,3}, {-13,-13,-10,5},
+  {7,7,10,12}, {12,-5,12,9}, {6,3,7,11}, {5,-13,6,10}, {2,-12,2,3}, {3,8,4,-6}, {2,6,12,-13}, {9,-12,10,3}, {-8,4,-7,9}, {-11,12,-4,-6}, {1,12,2,-8}, {6,-9,7,-4},
+  {2,3,3,-2}, {6,3,11,0}, {3,-3,8,-8}, {7,8,9,3}, {-11,-5,-6,-4}, {-10,11,-5,10}, {-5,-8,-3,12}, {-10,5,-9,0}, {8,-1,12,-6}, {4,-6,6,-11}, {-10,12,-8,7}, {4,-2,6,7},
+  {-2,0,-2,12}, {-5,-8,-5,2}, {7,-6,10,12}, {-9,-13,-8,-8}, {-5,-13,-5,-2}, {8,-8,9,-13}, {-9,-11,-9,0}, {1,-8,1,-2}, {7,-4,9,1}, {-2,1,-1,-4}, {11,-6,12,-11},
+  {-12,-9,-6,4}, {3,7,7,12}, {5,5,10,8}, {0,-4,2,8}, {-9,12,-5,-13}, {0,7,2,12}, {-1,2,1,7}, {5,11,7,-9}, {3,5,6,-8}, {-13,-4,-8,9}, {-5,9,-3,-3}, {-4,-7,-3,-12},
+  {6,5,8,0}, {-7,6,-6,12}, {-13,6,-5,-2}, {1,-10,3,10}, {4,1,8,-4}, {-2,-2,2,-13}, {2,-12,12,12}, {-2,-13,0,-6}, {4,1,9,3}, {-6,-10,-3,-5}, {-3,-13,-1,1}, {7,5,12,-11},
+  {4,-2,5,-7}, {-13,9,-9,-5}, {7,1,8,6}, {7,-8,7,6}, {-7,-4,-7,1}, {-8,11,-7,-8}, {-13,6,-12,-8}, {2,4,3,9}, {10,-5,12,3}, {-6,-5,-6,7}, {8,-3,9,-8}, {2,-12,2,8},
+  {-11,-2,-10,3}, {-12,-13,-7,-9}, {-11,0,-10,-5}, {5,-3,11,8}, {-2,-13,-1,12}, {-1,-8,0,9}, {-13,-11,-12,-5}, {-10,-2,-10,11}, {-3,9,-2,-13}, {2,-3,3,2}, {-9,-13,-4,0},
+  {-4,6,-3,-10}, {-4,12,-2,-7}, {-6,-11,-4,9}, {6,-3,6,11}, {-13,11,-5,5}, {11,11,12,6}, {7,-5,12,-2}, {-1,12,0,7}, {-4,-8,-3,-2}, {-7,1,-6,7}, {-13,-12,-8,-13},
+  {-7,-2,-6,-8}, {-8,5,-6,-9}, {-5,-1,-4,5}, {-13,7,-8,10}, {1,5,5,-13}, {1,0,10,-13}, {9,12,10,-1}, {5,-8,10,-9}, {-1,11,1,-13}, {-9,-3,-6,2}, {-1,-10,1,12},
+  {-13,1,-8,-10}, {8,-11,10,-6}, {2,-13,3,-6}, {7,-13,12,-9}, {-10,-10,-5,-7}, {-10,-8,-8,-13}, {4,-6,8,5}, {3,12,8,-13}, {-4,2,-3,-3}, {5,-13,10,-12}, {4,-13,5,-1},
+  {-9,9,-4,3}, {0,3,3,-9}, {-12,1,-6,1}, {3,2,4,-8}, {-10,-10,-10,9}, {8,-13,12,12}, {-8,-12,-6,-5}, {2,2,3,7}, {10,6,11,-8}, {6,8,8,-12}, {-7,10,-6,5}, {-3,-9,-3,9},
+  {-1,-13,-1,5}, {-3,-7,-3,4}, {-8,-2,-8,3}, {4,2,12,12}, {2,-5,3,11}, {6,-9,11,-13}, {3,-1,7,12}, {11,-1,12,4}, {-3,0,-3,6}, {4,-11,4,12}, {2,-4,2,1}, {-10,-6,-8,1},
+  {-13,7,-11,1}, {-13,12,-11,-13}, {6,0,11,-13}, {0,-1,1,4}, {-13,3,-9,-2}, {-9,8,-6,-3}, {-13,-6,-8,-2}, {5,-9,8,10}, {2,7,3,-9}, {-1,-6,-1,-1}, {9,5,11,-2},
+  {11,-3,12,-8}, {3,0,3,5}, {-1,4,0,10}, {3,-6,4,5}, {-13,0,-10,5}, {5,8,12,11}, {8,9,9,-6}, {7,-4,8,-12}, {-10,4,-10,9}, {7,3,12,4}, {9,-7,10,-2}, {7,0,12,-2},
+  {-1,-6,0,-11}
+};
+static void describe(const uint8_t *p, int s, float angle, uint64_t *bits) {
+  float c = cosf(angle), z = sinf(angle); for (int q = 0; q < 4; q++) { uint64_t v = 0; for (int j = 0; j < 64; j++) { const int8_t *t = PAIRS[q*64+j];
+      int a = (int)lrintf(t[0]*z+t[1]*c)*s+(int)lrintf(t[0]*c-t[1]*z), b = (int)lrintf(t[2]*z+t[3]*c)*s+(int)lrintf(t[2]*c-t[3]*z); v |= (uint64_t)(p[a] < p[b])<<j; } bits[q] = v; } }
+static int levels(int w, int h, Level *L) { double k = 1; int n = 0; for (; n < LV; n++, k *= 1.2) { int W = (int)lrint(w/k), H = (int)lrint(h/k); if (W < 2*EDGE+2 || H < 2*EDGE+2) break; L[n].w = W; L[n].h = H; L[n].s = W+2*PAD; } return n; }
+static size_t area(const Level *a) { return (size_t)a->s*(size_t)(a->h+2*PAD); }
+API int64_t orb_room(int w, int h, int most) {   // bytes of working memory; 0 if the picture is too thin or too large
+  Level L[LV]; if (w > SIDE || h > SIDE || w < 1 || h < 1) return 0; int n = levels(w, h, L); size_t t = 0; for (int l = 0; l < n; l++) t += 2*area(L+l);
+  return n ? (int64_t)(t+64+((size_t)w*h+16)+((size_t)(w/2+1)*(size_t)(h/2+1))*(sizeof(Pt)+4)+(size_t)most*(sizeof(Pt)+16)) : 0; }
+// Up to `want` points out of the `most` strongest. bits: 4 numbers each; spots: x, y, size, angle. room: orb_room bytes, aligned to 8.
+API int orb(const uint8_t *g, int w, int h, int most, int want, void *room, uint64_t *bits, float *spots) {
+  Level L[LV]; if (w > SIDE || h > SIDE || w < 1 || h < 1) return 0; int n = levels(w, h, L), total = 0, left = most, used[LV] = {0}; if (!n) return 0;
+  size_t peaks = (size_t)(w/2+1)*(size_t)(h/2+1); Pt *P = room, *K = P+peaks; float *tmp = (float *)(K+most), *xy = tmp+peaks, *str = xy+2*(size_t)most; int32_t *pick = (int32_t *)(str+most); uint8_t *m = (uint8_t *)(pick+most);
+  for (int l = 0; l < n; l++) { L[l].im = m+PAD+(size_t)PAD*L[l].s; m += area(L+l); L[l].soft = m+PAD+(size_t)PAD*L[l].s; m += area(L+l); }
+  double f = 1/1.2, per = most*(1-f)/(1-pow(f, LV)); float S[LV] = {1}; for (int l = 1; l < LV; l++) S[l] = S[l-1]*1.2f;
+  for (int l = 0; l < n; l++, per *= f) { Level *a = L+l; if (l) smaller(a-1, a); else for (int y = 0; y < h; y++) memcpy(a->im+(size_t)y*a->s, g+(size_t)y*w, (size_t)w); mirror(a->im, a->w, a->h, a->s);
+    int need = l == LV-1 ? left : (int)lrint(per); left -= need; if (need < 1) continue; int c = corners(a, 7, m, P, l), j = 0;
+    if (c > 2*need) { int hist[256] = {0}, sum = 0, t = 255; for (int i = 0; i < c; i++) hist[(int)P[i].r]++; for (; t > 0; t--) if ((sum += hist[t]) >= 2*need) break; for (int i = 0; i < c; i++) if (P[i].r >= t) P[j++] = P[i]; c = j; }
+    for (int i = 0; i < c; i++) tmp[i] = P[i].r = harris(a->im+(size_t)P[i].y*a->s+P[i].x, a->s);
+    float t = c > need ? kth(tmp, c, need-1) : -INFINITY; for (int i = 0; i < c && total < most; i++) if (P[i].r >= t) K[total++] = P[i]; }
+  if (!total) return 0; for (int i = 0; i < total; i++) { xy[2*i] = K[i].x*S[K[i].l]; xy[2*i+1] = K[i].y*S[K[i].l]; str[i] = K[i].r; }
+  // share the strongest corners over a grid, so lettering in one place can't take them all
+  int c = spread(total, xy, str, (float)w, (float)h, 5, want < total ? want : total, pick); for (int i = 0; i < c; i++) used[K[pick[i]].l] = 1; for (int l = 0; l < n; l++) if (used[l]) soften7(L+l);
+  for (int i = 0; i < c; i++) { Pt k = K[pick[i]]; Level *a = L+k.l; size_t at = (size_t)k.y*a->s+k.x; float r = facing(a->im+at, a->s), *o = spots+4*i; describe(a->soft+at, a->s, r, bits+4*i); o[0] = xy[2*pick[i]]; o[1] = xy[2*pick[i]+1]; o[2] = 31*S[k.l]; o[3] = r; } return c; }
 
 static struct PyModuleDef mod = {PyModuleDef_HEAD_INIT, "_engine", "samepic matching engine", -1, NULL, NULL, NULL, NULL, NULL};
 PyMODINIT_FUNC PyInit__engine(void) { return PyModule_Create(&mod); }

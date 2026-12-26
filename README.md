@@ -94,7 +94,9 @@ On an Apple M5 Ultra (36 cores) that was also busy with other work:
 |---|---|---|
 | `flash` | about 10 s | 1.5 GB |
 | `fast` | about 40 s | 3.3 GB |
-| `auto` | about 2.5 min | 12 GB |
+| `auto` | about 2.5 min with version 0.2.0 | 12 GB |
+
+The close look has since become faster: finding features now happens in our own C code instead of OpenCV's. On 5,000 photos `auto` went from 5.7 to 3.8 s and `accurate` from 5.7 to 3.4 s, with the same groups. We have not repeated the 100,000-photo run.
 
 Everything is kept in memory, and nothing is saved between runs yet.
 
@@ -121,4 +123,4 @@ All tests pass, and the same photos give the same copies and groups, on:
 
 The automatic tests also run on Intel Macs and on every change.
 
-The network was trained on photos from the COCO data set. MIT licence.
+The network was trained on photos from the COCO data set. MIT licence, except for one table taken from OpenCV ([BSD licence](https://github.com/silverdavi/samepic/blob/main/LICENSE-ORB.txt)).
