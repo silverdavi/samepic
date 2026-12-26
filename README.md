@@ -2,6 +2,10 @@
 
 Find copies of a picture, even after it was cropped, screenshotted, filtered, rotated, written on or saved again.
 
+![Three photos, each edited six ways. samepic matches all 18 edits to their originals; ImageHash matches the 6 that were only shrunk or filtered.](https://raw.githubusercontent.com/silverdavi/samepic/main/docs/examples.jpg)
+
+*Real results from [this script](https://github.com/silverdavi/samepic/blob/main/docs/make_examples.py), with samepic's default settings and ImageHash's pHash at distance 8 or less. These are clear examples; harder edits do get missed, see [How good is it?](#how-good-is-it) Photos: Stefan van der Walt (CC0), Rachel Michetti (CC0), SpaceX (public domain).*
+
 ```python
 import samepic
 
