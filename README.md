@@ -86,7 +86,7 @@ We hid copies of known photos among 100,000 others and used the cutoffs that shi
 
 ### Against stronger tools
 
-A second test compares samepic 0.4.0 with tools made for harder edits. To be fair to all of them, each tool gets its own best cutoff: the one that lets through 1 wrong match per million wrong pairs. The edited pictures are the same as above, hidden among 5,157 photos.
+A second test compares samepic 0.5.0 with tools made for harder edits. To be fair to all of them, each tool gets its own best cutoff: the one that lets through 1 wrong match per million wrong pairs. The edited pictures are the same as above, hidden among 5,157 photos.
 
 | | Light edits | Hard edits | Nastiest edits | Real edits |
 |---|---|---|---|---|
@@ -104,6 +104,14 @@ A second test compares samepic 0.4.0 with tools made for harder edits. To be fai
 - **Hard edits:** most of the gap to SSCD comes from pictures placed inside another picture (94% against 22%). Without those it is 97% against 95%.
 - **SSCD** was used by itself, on pictures resized to 320 × 320. Its authors describe extra steps that can improve it, which we did not try.
 - We made the light, hard and nastiest edits ourselves, so they may suit samepic better than your pictures would. The real edits are the fairest test, but there are only 229.
+
+To run this comparison yourself, with [uv](https://docs.astral.sh/uv/) installed (it downloads 1.2 GB of photos and models, plus the other tools):
+
+```bash
+uv run https://raw.githubusercontent.com/silverdavi/samepic/main/tools/compare_rivals.py data/
+```
+
+[The script](https://github.com/silverdavi/samepic/blob/main/tools/compare_rivals.py) also shows exactly how each edit is made, and [its results](https://github.com/silverdavi/samepic/blob/main/tools/compare_rivals_results.json) list every edit separately.
 
 ## What a match means
 
