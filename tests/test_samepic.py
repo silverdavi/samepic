@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -350,3 +351,65 @@ def test_many_pictures_at_once_are_read_like_single_ones(tmp_path, monkeypatch):
         assert together[files[5]][0].flat
     arrays = _print.open_all([scene(1), np.zeros((4, 4, 7)), files[0]])
     assert isinstance(arrays[1], str) and np.array_equal(arrays[2][1], _print.load(files[0]))
+
+
+HEIC = Path(__file__).with_name("sideways.heic")  # scene(11), stored lying on its side with a note to turn it, like phones do
+
+
+def test_heic_photos_are_read_and_turned_upright(tmp_path):
+    pytest.importorskip("pi_heif")
+    assert _print.load(HEIC).shape == (240, 320)
+    for mode in samepic._api.MODES:
+        assert samepic.compare(HEIC, scene(11), mode) > 90
+        assert samepic.compare(HEIC, scene(12), mode) < 50
+    assert samepic.compare(HEIC.read_bytes(), HEIC) == 100
+    (tmp_path / "IMG_1.HEIC").write_bytes(HEIC.read_bytes())
+    (tmp_path / "IMG_2.heic").write_bytes(HEIC.read_bytes()[:3000])
+    (tmp_path / "sent.jpg").write_bytes(jpeg(EDITS["crop"](scene(11))))
+    (tmp_path / "other.jpg").write_bytes(jpeg(scene(12)))
+    r = samepic.dedupe(tmp_path)
+    assert [[p.name for p in g] for g in r] == [["IMG_1.HEIC", "sent.jpg"]] and [p.name for p in r.skipped] == ["IMG_2.heic"]
+
+
+def test_heic_without_the_extra_package_is_reported(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "pi_heif", None)
+    monkeypatch.setitem(sys.modules, "pillow_heif", None)
+    with pytest.raises(samepic.Unreadable, match="samepic\\[heic\\]"):
+        samepic.compare(HEIC, scene(11))
+    for i in range(3):
+        (tmp_path / f"{i}.heic").write_bytes(HEIC.read_bytes())
+    (tmp_path / "a.jpg").write_bytes(jpeg(scene(1)))
+    assert len(samepic.dedupe(tmp_path).skipped) == 3
+    for command in (["dedupe", str(tmp_path)], ["find", str(tmp_path / "a.jpg"), str(tmp_path)]):
+        assert main(command) == 0
+        told = capsys.readouterr().err.splitlines()
+        assert len(told) == 1 and told[0].startswith("skipped 3 HEIC photos") and "samepic[heic]" in told[0]
+
+
+@pytest.mark.parametrize("grey", [False, True])
+def test_heic_pixels_are_copied_before_the_file_is_let_go(monkeypatch, grey):
+    """pi_heif frees the pixels together with the file, even if an array still points at them."""
+    pixels = scene(3)[:, :, 0].copy() if grey else scene(3)
+
+    class File:
+        size = (630, 480)  # 10 more in each row are padding
+
+        def __init__(self, _):
+            self.own = pixels.copy()
+
+        @property
+        def __array_interface__(self):
+            return {**self.own.__array_interface__, "data": memoryview(self.own.reshape(-1))}
+
+        def __del__(self):
+            self.own[:] = 0
+
+    monkeypatch.setitem(sys.modules, "pi_heif", type("heif", (), {"open_heif": File}))
+    got = _print._heic(b"")
+    want = pixels[:, :630] if grey else cv2.cvtColor(pixels[:, :630], cv2.COLOR_RGB2GRAY)
+    assert np.array_equal(got, want)
+
+
+def test_avif_is_not_taken_for_heic():
+    assert _print._is_heic(HEIC.read_bytes())
+    assert not _print._is_heic(b"\0\0\0\x20ftypmif1\0\0\0\0mif1avifmiaf") and not _print._is_heic(jpeg(scene(1)))

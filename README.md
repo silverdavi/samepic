@@ -26,6 +26,14 @@ pip install samepic
 
 Python 3.10 or newer, on Mac, Windows or Linux. There are no ready-made packages for Alpine Linux.
 
+**iPhone photos (HEIC)** need one more small package:
+
+```bash
+pip install "samepic[heic]"
+```
+
+Without it, HEIC photos are listed as skipped. They open much more slowly than JPEGs, about 0.2 s for a 12 to 24 megapixel photo on a busy Apple M5 Ultra, so a big folder of them takes a while.
+
 ## Use
 
 Pictures can be paths, bytes, NumPy arrays (RGB order) or PIL images. A folder is searched all the way down.

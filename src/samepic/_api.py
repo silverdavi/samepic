@@ -16,7 +16,7 @@ from ._print import Print, Unreadable, features, fingerprint, flash, flash_files
 
 Mode = Literal["auto", "accurate", "fast", "flash"]
 MODES = ("auto", "accurate", "fast", "flash")
-EXTENSIONS = {".jpg", ".jpeg", ".jpe", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".avif"}
+EXTENSIONS = {".jpg", ".jpeg", ".jpe", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".avif", ".heic", ".heif", ".hif"}
 
 # Cutoffs. See "How sure is it?" in the README for how they were chosen.
 ALIKE = 0.90  # likeness from the tiny network; enough by itself only in `fast`

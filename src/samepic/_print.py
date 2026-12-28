@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import threading
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ FLASH = np.load(Path(__file__).with_name("flash.npy"))
 
 
 class Unreadable(ValueError):
-    """The file is missing, damaged, or not a picture OpenCV can open."""
+    """The file is missing, damaged, or not a kind of picture we can open."""
 
 
 @dataclass
@@ -35,8 +36,40 @@ class Print:
     flat: bytes | None = None  # set for blank pictures: a digest, so only exact twins match
 
 
+NO_HEIC = 'HEIC photos need one more package: pip install "samepic[heic]"'
+_HEIC = (b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1")
+
+
+def _is_heic(b) -> bool:
+    """iPhone photos, mostly. AVIF comes in the same kind of box, but OpenCV opens that."""
+    head = bytes(b[:64])
+    return head[4:8] == b"ftyp" and head[8:12] in _HEIC and b"avif" not in head
+
+
+def _heic(b) -> np.ndarray:
+    """A HEIC picture as grey, the way it should be shown. OpenCV cannot do it, so this needs one more package."""
+    try:
+        import pi_heif as heif
+    except ImportError:
+        try:
+            import pillow_heif as heif
+        except ImportError:
+            raise Unreadable(NO_HEIC) from None
+    try:
+        f = heif.open_heif(io.BytesIO(bytes(b)))
+        g = np.asarray(f)[:, : f.size[0]]  # rows can be padded
+        # The pixels belong to f and go when it goes, so this makes a copy while f is still here.
+        g = g.copy() if g.ndim == 2 else cv2.cvtColor(np.ascontiguousarray(g[:, :, :3]), cv2.COLOR_RGB2GRAY)
+        del f
+    except Exception as e:  # damaged files raise all sorts
+        raise Unreadable("not a picture that can be opened") from e
+    return g
+
+
 def _decode(b, longest: int, side: int) -> np.ndarray:
     """An encoded picture as grey. `longest`: its longest edge if it is a JPEG, which can be opened at a fraction of its size."""
+    if _is_heic(b):
+        return _heic(b)
     f = next((k for k in (8, 4, 2) if longest // k >= side), 1)
     flag = {1: cv2.IMREAD_GRAYSCALE, 2: cv2.IMREAD_REDUCED_GRAYSCALE_2, 4: cv2.IMREAD_REDUCED_GRAYSCALE_4, 8: cv2.IMREAD_REDUCED_GRAYSCALE_8}[f]
     try:
