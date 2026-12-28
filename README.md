@@ -76,6 +76,27 @@ We hid copies of known photos among 100,000 others and used the cutoffs that shi
 - **Real edits** are 229 pictures from the public Copydays set, edited by people. That is a small set, so read 58% as roughly 52 to 64%. We made the other edits ourselves, and the network was trained on similar ones (on different photos).
 - **Library photos also matched** counts extra photos (for ImageHash, pairs) matched among the 100,000 themselves. Most of them really do belong together; see below.
 
+### Against stronger tools
+
+A second test compares samepic 0.4.0 with tools made for harder edits. To be fair to all of them, each tool gets its own best cutoff: the one that lets through 1 wrong match per million wrong pairs. The edited pictures are the same as above, hidden among 5,157 photos.
+
+| | Light edits | Hard edits | Nastiest edits | Real edits |
+|---|---|---|---|---|
+| **samepic `auto`** | **100%** | **96%** | **64%** | **71%** |
+| [Meta's SSCD](https://github.com/facebookresearch/sscd-copy-detection), a 99 MB network made for finding copies | 100% | 86% | 38% | 49% |
+| samepic `fast` | 99.7% | 61% | 48% | 29% |
+| samepic `flash` | 99% | 52% | 46% | 27% |
+| [imagededup](https://github.com/idealo/imagededup)'s neural network | 95% | 22% | 5% | 15% |
+| ImageHash pHash, 256-bit | 75% | 26% | 34% | 10% |
+| [PDQ](https://github.com/facebook/ThreatExchange/tree/main/pdq) | 72% | 24% | 34% | 8% |
+| ImageHash pHash, 64-bit | 69% | 16% | 33% | 4% |
+
+- **You won't get exactly these numbers from samepic.** Its built-in cutoff is stricter than the one used here. With it, `auto` found 100%, 87%, 54% and 62%, with half as many wrong matches.
+- **Real edits:** `auto` found 22 points more than SSCD (95% range: 16 to 28).
+- **Hard edits:** most of the gap to SSCD comes from pictures placed inside another picture (94% against 22%). Without those it is 97% against 95%.
+- **SSCD** was used by itself, on pictures resized to 320 × 320. Its authors describe extra steps that can improve it, which we did not try.
+- We made the light, hard and nastiest edits ourselves, so they may suit samepic better than your pictures would. The real edits are the fairest test, but there are only 229.
+
 ## What a match means
 
 **A match is not always a strict copy.** In the 100,000-photo test, `auto` made 1,019 groups. We looked at a random 96. About 5 joined unrelated pictures. Some of the rest were true copies, but most showed the same scene photographed moments apart. **Look before you delete anything.**
