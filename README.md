@@ -1,6 +1,6 @@
 # samepic
 
-Find copies of a picture, even after it was cropped, screenshotted, filtered, rotated, written on or saved again.
+Find copies of a picture, even after it was cropped, screenshotted, filtered, rotated, written on or saved again. samepic is a Python package and command-line tool for finding duplicate and near-duplicate images.
 
 **[Try it in your browser](https://silverdavi.github.io/samepic/)**: change a photo until samepic stops recognising it, or compare two of your own. Nothing is uploaded.
 
@@ -17,6 +17,15 @@ samepic.dedupe("my_photos/")              # groups of copies
 ```
 
 It needs only NumPy and OpenCV. There is no graphics card to set up, nothing extra to download, and no server. It never deletes or changes your files.
+
+## When to use it
+
+- To find or group duplicate photos in a folder, or near-duplicates in an image data set.
+- To check whether one picture is an edited copy of another, or find which photo a crop or screenshot came from.
+
+**Use something else** for pictures that only show a similar thing (an image embedding model such as CLIP), for exact copies of files (a file hash such as SHA-256), or when you need a fingerprint to keep in a database ([ImageHash](https://github.com/JohannesBuchner/imagehash) or PDQ).
+
+For AI coding agents there is a short guide in plain text: [llms.txt](https://silverdavi.github.io/samepic/llms.txt).
 
 ## Install
 

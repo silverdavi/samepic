@@ -1,0 +1,81 @@
+# samepic
+
+> Python package and command-line tool that finds duplicate and near-duplicate images: copies of a picture that were resized, cropped, screenshotted, filtered, rotated, written on or saved again. Runs offline on the CPU, needs only NumPy and OpenCV, and never changes or deletes files.
+
+Install: `pip install samepic` (Python 3.10+, ready-made packages for macOS, Windows and Linux, not Alpine). For iPhone HEIC photos: `pip install "samepic[heic]"`.
+
+## When it fits
+
+- Finding or grouping duplicate photos in a folder.
+- Checking whether one picture is an edited copy of another.
+- Finding which picture in a collection a crop or screenshot came from.
+- Removing near-duplicates from an image data set.
+
+## When something else fits better
+
+- Pictures that show a similar subject but are not copies ("find more photos of dogs"): use an image embedding model such as CLIP.
+- Exact, byte-for-byte duplicates only: compare file hashes such as SHA-256.
+- Mirrored copies: samepic does not match them.
+- A fingerprint to store in a database: samepic keeps everything in memory and saves nothing between runs. ImageHash or PDQ give a hash that can be stored.
+
+## Python
+
+```python
+import samepic
+
+samepic.compare("a.jpg", "b.jpg")         # float, 0 to 100; 50 or more means a copy
+samepic.find("photo.jpg", "my_photos/")   # [Match(image=..., score=97.3), ...], best first, 5 at most
+groups = samepic.dedupe("my_photos/")     # groups of copies
+for group in groups:
+    print(group)                          # a list of paths
+groups.skipped                            # {path: reason} for files that could not be opened
+
+library = samepic.Library("my_photos/")   # read once, search many times
+library.find("photo.jpg", limit=5, min_score=50)
+library.groups()
+```
+
+Pictures can be paths, bytes, NumPy arrays (RGB order) or PIL images. Folders are searched all the way down. `find` also returns the picture itself when it is inside the folder.
+
+Every function takes `mode`: `"auto"` (default, for almost everything), `"accurate"`, `"fast"` or `"flash"`. `fast` and `flash` are quicker and find only resized, re-saved or lightly edited copies.
+
+## Command line
+
+```
+$ samepic compare a.jpg b.jpg --json
+{"score": 97.2, "copy": true}
+
+$ samepic find photo.jpg my_photos/ --json
+[{"path": "my_photos/cat.jpg", "score": 100.0}, {"path": "my_photos/cat_crop.jpg", "score": 97.0}]
+
+$ samepic dedupe my_photos/ --json
+{"groups": [["my_photos/cat.jpg", "my_photos/cat_crop.jpg"]], "skipped": {"my_photos/broken.jpg": "not a picture that can be opened"}, "checked": 5}
+```
+
+`find` lists files it skipped on stderr. The exit code is 0 when the command ran, whether or not copies were found, and 2 when a picture or folder you named could not be opened.
+
+## Before deleting anything
+
+A match is not always a strict copy. Many matches are the same scene photographed moments apart, and the same sign, logo or poster in two places can match too. Show the groups to the person and let them choose before deleting files.
+
+## Accuracy
+
+Share of edited copies found among 5,157 photos, with every tool allowed 1 wrong match per million wrong pairs:
+
+| | Light edits | Hard edits | Nastiest edits | Real edits |
+|---|---|---|---|---|
+| samepic auto | 100% | 96% | 64% | 71% |
+| Meta SSCD | 100% | 86% | 38% | 49% |
+| imagededup's neural network | 95% | 22% | 5% | 15% |
+| ImageHash pHash, 256-bit | 75% | 26% | 34% | 10% |
+| PDQ | 72% | 24% | 34% | 8% |
+
+These are the author's own measurements. samepic's built-in cutoff is stricter than the one used here; with it, `auto` found 100%, 87%, 54% and 62%. The light, hard and nastiest edits were made by the author; the real edits are 229 pictures from the public Copydays set.
+
+## Links
+
+- [README, with the full tests and limits](https://raw.githubusercontent.com/silverdavi/samepic/main/README.md)
+- [Source code](https://github.com/silverdavi/samepic) (MIT licence, plus one BSD-licensed table from OpenCV)
+- [PyPI](https://pypi.org/project/samepic/)
+- [Script that reproduces the comparison](https://github.com/silverdavi/samepic/blob/main/tools/compare_rivals.py)
+- [Demo in the browser](https://silverdavi.github.io/samepic/)

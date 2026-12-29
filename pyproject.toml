@@ -11,10 +11,35 @@ requires-python = ">=3.10"
 license = "MIT AND BSD-3-Clause"
 license-files = ["LICENSE", "LICENSE-ORB.txt"]
 dependencies = ["numpy>=1.24", "opencv-python-headless>=4.8"]
-keywords = ["duplicate images", "near duplicate", "perceptual hash", "copy detection", "image matching"]
+keywords = [
+    "duplicate images",
+    "duplicate photos",
+    "near-duplicate",
+    "image deduplication",
+    "perceptual hash",
+    "image hash",
+    "image similarity",
+    "copy detection",
+    "image matching",
+]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+    "Typing :: Typed",
+]
 
 [project.urls]
 Homepage = "https://github.com/silverdavi/samepic"
+Demo = "https://silverdavi.github.io/samepic/"
+Documentation = "https://github.com/silverdavi/samepic#readme"
+"Guide for AI agents" = "https://silverdavi.github.io/samepic/llms.txt"
 Issues = "https://github.com/silverdavi/samepic/issues"
 
 [project.optional-dependencies]

@@ -5,8 +5,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- The page may only talk to its own site, so pictures cannot be sent anywhere. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>samepic demo</title>
-<meta name="description" content="Drop in two pictures and see whether one is a copy of the other, even after a crop, a filter, a screenshot or a tilt. Runs in your browser; nothing is uploaded.">
+<title>samepic: find duplicate and near-duplicate images in Python</title>
+<link rel="canonical" href="https://silverdavi.github.io/samepic/">
+<link rel="alternate" type="text/plain" href="https://silverdavi.github.io/samepic/llms.txt" title="Guide for AI agents">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "SoftwareSourceCode",
+ "name": "samepic",
+ "description": "Finds duplicate and near-duplicate images: copies of a picture that were resized, cropped, screenshotted, filtered, rotated or saved again. Needs only NumPy and OpenCV.",
+ "url": "https://silverdavi.github.io/samepic/",
+ "codeRepository": "https://github.com/silverdavi/samepic",
+ "programmingLanguage": "Python",
+ "runtimePlatform": "Python 3.10 or newer",
+ "license": "https://github.com/silverdavi/samepic/blob/main/LICENSE",
+ "sameAs": [
+  "https://pypi.org/project/samepic/"
+ ],
+ "author": {
+  "@type": "Person",
+  "url": "https://github.com/silverdavi"
+ }
+}
+</script>
+<meta name="description" content="Python package that finds duplicate and near-duplicate images, even after crops, screenshots, filters and re-saves. Try it on your own pictures in the browser; nothing is uploaded.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://silverdavi.github.io/samepic/">
 <meta property="og:title" content="samepic: is it the same picture?">
 <meta property="og:description" content="Crop it, tilt it, darken it, cover it. See when samepic stops recognising it.">
 <meta property="og:image" content="https://raw.githubusercontent.com/silverdavi/samepic/main/docs/examples.jpg">
